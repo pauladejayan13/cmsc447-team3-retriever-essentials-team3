@@ -1,0 +1,99 @@
+"""
+models.py — the database tables, written as Python classes.
+
+SQLAlchemy turns each class below into a table.  These match section 3.4
+(Data Requirements) of the SRS.  Three tables for now:
+
+  Department  →  Program  →  Interaction
+  (one unit of the      (one service       (one row of data: a pantry visit,
+   Dean of Students      that department    an event attendance, pounds of
+   portfolio)            offers)            food handed out ...)
+
+Later stories add User (login), Upload, Story and AuditLog tables here.
+"""
+
+import hashlib                                   # SHA-256, the hash algorithm
+import hmac                                      # keyed hashing (hash + secret)
+from datetime import date, datetime
+
+from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .config import STUDENT_ID_HASH_SALT
+from .database import Base
+
+
+class Department(Base):
+    """A unit under the Dean of Students, e.g. Retriever Essentials, Veterans."""
+
+    __tablename__ = "departments"                 # actual table name in Postgres
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    # "service" (pantry, care) or "engagement" (events, orgs) — drives which
+    # upload template applies and which charts make sense.
+    kind: Mapped[str] = mapped_column(String(30), nullable=False, default="service")
+
+    # relationship() lets us write department.programs to get a Python list —
+    # SQLAlchemy runs the JOIN for us.
+    programs: Mapped[list["Program"]] = relationship(back_populates="department")
+
+
+class Program(Base):
+    """A specific service a department offers, e.g. 'Pantry visit', 'Farmers market'."""
+
+    __tablename__ = "programs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    # What 'quantity' on an interaction means for this program:
+    # "lbs" (pounds of food), "items", "visits", "attendees", "usd".
+    unit: Mapped[str] = mapped_column(String(20), nullable=False, default="visits")
+
+    department: Mapped[Department] = relationship(back_populates="programs")
+    interactions: Mapped[list["Interaction"]] = relationship(back_populates="program")
+
+
+class Interaction(Base):
+    """
+    One row of service data — the 'fact table' every chart is built from.
+
+    Example: on 2026-09-12 the Pantry program recorded 4.5 lbs for one
+    (hashed) student.  Aggregating these rows gives pounds/week, visits/month,
+    distinct students served, etc.
+    """
+
+    __tablename__ = "interactions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id"), nullable=False, index=True)
+    occurred_on: Mapped[date] = mapped_column(Date, nullable=False, index=True)  # the day it happened
+    quantity: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)  # meaning depends on program.unit
+    # We NEVER store the campus ID itself — only a one-way hash of it (BR / NFR-2).
+    # Nullable because some departments only report totals, not per-student rows.
+    student_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # "manual" (typed in the form) or "upload" (came from a CSV/XLSX file)
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="upload")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+    program: Mapped[Program] = relationship(back_populates="interactions")
+
+
+def hash_student_id(campus_id: str) -> str:
+    """
+    Turn a real campus ID into an irreversible 64-character fingerprint.
+
+    Same ID → same hash, so we can still count distinct students, but nobody
+    can get the ID back out of the database.  The salt is a secret from .env,
+    so even someone who knows a student's ID can't compute the hash without it.
+    """
+    # HMAC-SHA256 is the standard way to combine a secret key with a hash.
+    # It is what NIST recommends for "keyed" hashing and is resistant to the
+    # length-extension trick that plain sha256(secret + id) is exposed to.
+    return hmac.new(
+        STUDENT_ID_HASH_SALT.encode(),           # the secret key from .env
+        campus_id.strip().upper().encode(),      # normalise so "ab123" == "AB123"
+        hashlib.sha256,
+    ).hexdigest()

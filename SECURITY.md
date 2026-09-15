@@ -1,0 +1,45 @@
+# Security & Privacy — Basic Needs Impact Dashboard
+
+This system will hold data about UMBC students who use basic-needs services.
+That is FERPA-covered information, so security is a requirement, not a feature.
+This page lists the principles we follow and where each one lives in the code.
+Graders and stakeholders: this is the short version; the SRS has the full NFRs.
+
+## Principles (and where to find them)
+
+| Principle | What we do | Where |
+|---|---|---|
+| **Data minimisation** | We never store names, emails or raw campus IDs. Only what a chart needs: date, department, program, quantity. | `models.py` (no PII columns), upload template (SCRUM-14) |
+| **Pseudonymisation** | Campus IDs are replaced by an HMAC-SHA256 fingerprint keyed with a secret the moment they arrive. Same student → same fingerprint (so we can count distinct students); no way back to the ID. | `models.hash_student_id`, `config.STUDENT_ID_HASH_SALT` |
+| **Aggregate only (BR-2)** | Any count of fewer than 5 students is shown as "<5". Leadership never sees a row per student. | `main.suppress()`, tested in `test_small_cell_suppression_never_leaks_tiny_counts` |
+| **Fail closed** | In production the app refuses to start with the default hash secret. | `config.py` (`APP_ENV == "production"` check) |
+| **Least privilege** | CORS lists exact origins and only GET/POST. The container runs as a non-root user. Postgres listens on localhost only. | `main.py` CORS block, `backend/Dockerfile` (`USER appuser`), `docker-compose.yml` |
+| **Secure defaults / headers** | Every response carries `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Content-Security-Policy`, `Referrer-Policy`, `Cache-Control: no-store`. | `main.security_headers` middleware, tested in `test_security_headers_on_every_response` |
+| **Validate all input** | Query parameters are typed (dates must be dates, ids must be ≥ 1, end ≥ start). Bad input → 422, never a crash or a silent empty answer. | FastAPI `Query(...)` types, `base_query()`, tested in `test_rejects_bad_input` |
+| **No SQL injection** | All queries are SQLAlchemy expressions with bound parameters. We never build SQL from strings. | every route in `main.py` |
+| **No XSS** | React escapes everything it renders; we never use `dangerouslySetInnerHTML`. Uploaded CSV cells are shown as text. | `frontend/src/**` |
+| **Secrets out of git** | `.env` is git-ignored; `.env.example` documents what's needed. CI fails if a `.env` is ever committed. | `.gitignore`, `.env.example`, `.github/workflows/ci.yml` |
+| **Attack surface** | The interactive `/docs` page is disabled in production. | `config.ENABLE_DOCS` |
+| **Keep dependencies patched** | `pip-audit`, `bandit` and `npm audit` run on every push. A known CVE fails the build. | `.github/workflows/ci.yml` |
+
+## Still to do (tracked in JIRA)
+
+- **Authentication & roles (SCRUM-28, SCRUM-236):** local email/password with
+  bcrypt/argon2 hashing, session cookies flagged `HttpOnly; Secure; SameSite=Lax`,
+  role checked on every route, contributors scoped to their own department.
+  Rate-limit the login route. UMBC SSO documented as a future requirement.
+- **Uploads (SCRUM-33):** size limit, extension + content-type check, parse with
+  pandas in memory (never save the raw file), hash the ID column and drop it
+  before anything touches the database, reject columns that look like
+  names/emails (FR-6), report row errors without echoing the row's data.
+- **Audit log (FR-11):** who uploaded / exported / changed a role, and when.
+- **HTTPS:** terminate TLS at a reverse proxy (Caddy or nginx) in front of the
+  containers; add `Strict-Transport-Security` once HTTPS is on.
+- **Migrations:** switch `create_all` to Alembic so schema changes are reviewed.
+- **Backups & retention:** decide with the Dean of Students office how long
+  interaction rows are kept and who can delete them.
+
+## Reporting a problem
+
+Open a JIRA issue with the `security` label, or tell the Scrum Master directly.
+Do not post details in a public channel.

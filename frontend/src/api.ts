@@ -1,0 +1,65 @@
+// api.ts — every call to the back end lives here, so components never build
+// URLs themselves.  If a route changes, this is the only file to edit.
+
+// These TypeScript types describe exactly what the FastAPI routes return
+// (see backend/app/main.py).  If the API changes shape, TypeScript will
+// complain here instead of the page silently breaking.
+export type Department = { id: number; name: string; kind: string };
+
+export type Summary = {
+  interactions: number;
+  total_quantity: number;
+  students_served: number | string;   // number, or "<5" when suppressed (BR-2)
+};
+
+export type TrendPoint = { period: string; quantity: number; interactions: number };
+
+export type DepartmentTotals = {
+  department: string;
+  interactions: number;
+  total_quantity: number;
+  students_served: number | string;
+};
+
+// One row per program with its unit, so the UI can say "12,984 lbs" not "quantity".
+export type ProgramTotals = {
+  program: string;
+  unit: string;                        // "lbs" | "items" | "visits" | "attendees" | "usd"
+  department: string;
+  interactions: number;
+  total_quantity: number;
+  students_served: number | string;
+  estimated_value_usd: number | null;  // only for programs measured in lbs
+};
+
+// Filters the dashboard can send.  All optional.
+export type Filters = { department_id?: number; start?: string; end?: string };
+
+// "/api" is forwarded to the FastAPI server by vite.config.ts (dev) — in
+// production the same prefix will be handled by the reverse proxy.
+const BASE = "/api";
+
+/** Turn {department_id: 1, start: "2026-08-01"} into "?department_id=1&start=2026-08-01". */
+function qs(filters: Filters): string {
+  const params = new URLSearchParams();
+  Object.entries(filters).forEach(([k, v]) => {
+    if (v !== undefined && v !== "") params.set(k, String(v));   // skip empty filters
+  });
+  const s = params.toString();
+  return s ? `?${s}` : "";
+}
+
+/** Small wrapper so every call gets the same error handling. */
+async function getJSON<T>(path: string): Promise<T> {
+  const res = await fetch(BASE + path);
+  if (!res.ok) throw new Error(`${path} failed: ${res.status}`);
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  departments: () => getJSON<Department[]>("/departments"),
+  summary: (f: Filters) => getJSON<Summary>("/metrics/summary" + qs(f)),
+  trend: (f: Filters) => getJSON<TrendPoint[]>("/metrics/trend" + qs(f)),
+  byDepartment: (f: Filters) => getJSON<DepartmentTotals[]>("/metrics/by-department" + qs(f)),
+  programs: (f: Filters) => getJSON<ProgramTotals[]>("/metrics/programs" + qs(f)),
+};
