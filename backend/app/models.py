@@ -9,7 +9,7 @@ SQLAlchemy turns each class below into a table.  These match section 3.4
    Dean of Students      that department    an event attendance, pounds of
    portfolio)            offers)            food handed out ...)
 
-Later stories add User (login), Upload, Story and AuditLog tables here.
+User/login tables live in auth.py (SCRUM-28). Later stories add Upload, Story and AuditLog.
 """
 
 import hashlib                                   # SHA-256, the hash algorithm

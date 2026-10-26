@@ -21,6 +21,16 @@ client = TestClient(app)                     # fake browser that calls the API i
 def setup_module(_):
     """pytest runs this once before the tests in this file: fill the test DB."""
     seed.run()
+    from app.auth import User, hasher
+    from app.database import SessionLocal
+    from sqlalchemy import select
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == "metrics@example.test"))
+        if not user:
+            db.add(User(email="metrics@example.test", password_hash=hasher.hash("metrics-test-password")))
+            db.commit()
+    response = client.post("/auth/login", json={"email": "metrics@example.test", "password": "metrics-test-password"}, headers={"X-BNID-Request": "1"})
+    assert response.status_code == 200
 
 
 def test_health():

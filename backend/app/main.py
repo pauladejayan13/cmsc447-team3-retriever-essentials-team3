@@ -13,7 +13,7 @@ Routes in this skeleton:
   GET /metrics/by-department     totals per department for the bar chart
   GET /metrics/programs          totals per program WITH its unit (lbs, visits...)
 
-Login, uploads, stories, audit etc. get their own files (routers) later.
+Login routes live in auth.py (SCRUM-28). Uploads, stories and audit follow later.
 """
 
 from datetime import date
@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from .config import CORS_ORIGINS, ENABLE_DOCS, SMALL_CELL_THRESHOLD, USD_PER_LB
 from .database import Base, engine, get_db
 from .models import Department, Interaction, Program
+from .auth import router as auth_router, current_user
 
 # Create tables on startup if they don't exist yet (fine for a skeleton;
 # Sprint 2 should switch to Alembic migrations so schema changes are tracked).
@@ -39,6 +40,8 @@ app = FastAPI(
     redoc_url="/redoc" if ENABLE_DOCS else None,
     openapi_url="/openapi.json" if ENABLE_DOCS else None,
 )
+
+app.include_router(auth_router)
 
 # CORS = "which websites may call me".  Without this the browser blocks the
 # React app (port 5173) from talking to the API (port 8000).
@@ -121,14 +124,14 @@ def health():
     return {"status": "ok"}
 
 
-@app.get("/departments")
+@app.get("/departments", dependencies=[Depends(current_user)])
 def list_departments(db: Session = Depends(get_db)):
     """Used by the front end to fill the department dropdown."""
     depts = db.execute(select(Department).order_by(Department.name)).scalars().all()
     return [{"id": d.id, "name": d.name, "kind": d.kind} for d in depts]
 
 
-@app.get("/metrics/summary")
+@app.get("/metrics/summary", dependencies=[Depends(current_user)])
 def metrics_summary(
     department_id: int | None = Query(default=None, ge=1),   # ?department_id=1  (must be a positive id)
     start: date | None = Query(default=None),          # ?start=2026-08-01
@@ -158,7 +161,7 @@ def metrics_summary(
     }
 
 
-@app.get("/metrics/trend")
+@app.get("/metrics/trend", dependencies=[Depends(current_user)])
 def metrics_trend(
     department_id: int | None = Query(default=None, ge=1),
     start: date | None = Query(default=None),
@@ -189,7 +192,7 @@ def metrics_trend(
     ]
 
 
-@app.get("/metrics/by-department")
+@app.get("/metrics/by-department", dependencies=[Depends(current_user)])
 def metrics_by_department(
     start: date | None = Query(default=None),
     end: date | None = Query(default=None),
@@ -225,7 +228,7 @@ def metrics_by_department(
     ]
 
 
-@app.get("/metrics/programs")
+@app.get("/metrics/programs", dependencies=[Depends(current_user)])
 def metrics_programs(
     department_id: int | None = Query(default=None, ge=1),
     start: date | None = Query(default=None),

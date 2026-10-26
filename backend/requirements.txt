@@ -13,3 +13,5 @@ httpx>=0.27               # used by FastAPI's TestClient
 # Security tooling (run in CI, see .github/workflows/ci.yml)
 pip-audit>=2.7            # checks these packages against the CVE database
 bandit>=1.7               # static scan of our own Python for common mistakes
+
+argon2-cffi>=23.1,<26  # SCRUM-28 password hashing
