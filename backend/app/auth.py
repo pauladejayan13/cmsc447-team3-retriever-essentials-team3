@@ -21,6 +21,7 @@ from .database import Base, get_db
 COOKIE = "bnid_session"
 IDLE_SECONDS = 30 * 60
 ATTEMPT_WINDOW = 15 * 60
+REGISTER_LIMIT = 3  # New accounts per client address per ATTEMPT_WINDOW.
 hasher = PasswordHasher()
 DUMMY_HASH = hasher.hash(secrets.token_urlsafe(32))
 login_lock = Lock()  # Serialize attempts for this project's single API worker.
@@ -52,6 +53,12 @@ class LoginAttempt(Base):
 class Credentials(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=1, max_length=128)
+
+
+class NewAccount(BaseModel):
+    # Match the CLI (`app.create_user`): 12-128 character passwords, email length limit.
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=12, max_length=128)
 
 
 def digest(value: str) -> str:
@@ -124,6 +131,42 @@ def login(body: Credentials, request: Request, response: Response, db: Session =
 @router.get("/me")
 def me(user: User = Depends(current_user)):
     return user_info(user)
+
+
+@router.post("/register", dependencies=[Depends(require_browser_header)])
+def register(body: NewAccount, request: Request, response: Response, db: Session = Depends(get_db)):
+    # Signup is open to anyone who can reach the dashboard, but Argon2id hashing,
+    # the CSRF header, password strength, and per-IP rate limiting still apply.
+    # All accounts share the same access until roles land (SCRUM-236).
+    email = body.email.strip().lower()
+    local, _, domain = email.partition("@")
+    if not local or not domain:
+        raise HTTPException(422, "Enter a valid email address.")
+    # Prefixed client_key so registration throttling is separate from login's.
+    client_key = digest("register:" + (request.client.host if request.client else "unknown"))
+    with login_lock:
+        now = time.time()
+        db.execute(delete(LoginAttempt).where(LoginAttempt.attempted_at <= now - ATTEMPT_WINDOW))
+        attempts = db.scalars(select(LoginAttempt).where(LoginAttempt.client_key == client_key)).all()
+        if len(attempts) >= REGISTER_LIMIT:
+            db.commit()
+            retry = max(1, int(ATTEMPT_WINDOW - (now - min(a.attempted_at for a in attempts))))
+            raise HTTPException(429, "Too many account requests. Please try again later.", headers={"Retry-After": str(retry)})
+        if db.scalar(select(User).where(User.email == email)):
+            db.add(LoginAttempt(client_key=client_key, attempted_at=now))
+            db.commit()
+            raise HTTPException(409, "An account with that email already exists.")
+        created = User(email=email, password_hash=hasher.hash(body.password))
+        db.add(created)
+        db.add(LoginAttempt(client_key=client_key, attempted_at=now))
+        db.flush()
+        # Sign the new user in immediately so they don't type the password again.
+        token = secrets.token_urlsafe(32)
+        db.add(LoginSession(token_hash=digest(token), user_id=created.id, last_seen=now))
+        db.commit()
+        db.refresh(created)
+    response.set_cookie(COOKIE, token, httponly=True, secure=APP_ENV == "production", samesite="strict", path="/")
+    return user_info(created)
 
 
 @router.post("/logout", dependencies=[Depends(require_browser_header)])

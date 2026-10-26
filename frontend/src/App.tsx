@@ -5,9 +5,10 @@ import Login from "./pages/Login";
 import Overview from "./pages/Overview";
 import Uploads from "./pages/Uploads";
 import Populations from "./pages/Populations";
+import Accounts from "./pages/Accounts";
 
 // The pages a user can open.  A string union keeps typos out: "uploadz" won't compile.
-type Page = "overview" | "uploads" | "populations";
+type Page = "overview" | "uploads" | "populations" | "accounts";
 
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -76,6 +77,7 @@ function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () =>
         {page === "overview" && <Overview departments={departments} />}
         {page === "uploads" && <Uploads departments={departments} />}
         {page === "populations" && <Populations />}
+        {page === "accounts" && <Accounts />}
       </main>
     </div>
   );
@@ -92,6 +94,7 @@ function Sidebar({ page, onNavigate, user, logout, loggingOut }: { page: Page; o
     { id: "overview", label: "Overview", icon: Icon.Grid },
     { id: "uploads", label: "Uploads", icon: Icon.Upload },
     { id: "populations", label: "Populations", icon: Icon.Users },
+    { id: "accounts", label: "Accounts", icon: Icon.User },
   ];
 
   return (

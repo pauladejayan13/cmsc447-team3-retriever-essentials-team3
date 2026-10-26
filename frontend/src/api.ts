@@ -82,7 +82,18 @@ async function authRequest<T>(path: string, body?: object): Promise<T> {
   }
   if (!response.ok) {
     if (response.status === 429) throw new Error("Too many attempts. Please wait 15 minutes before trying again.");
-    if (response.status === 401) throw new Error("Incorrect email or password.");
+    if (response.status === 401) {
+      window.dispatchEvent(new Event("bnid:unauthorized"));
+      throw new Error("Incorrect email or password.");
+    }
+    if (response.status === 409) throw new Error("An account with that email already exists.");
+    if (response.status === 422) {
+      // Pydantic validation (bad email, short password, …) or our custom 422 message.
+      let detail: unknown;
+      try { detail = (await response.json()).detail; } catch { /* fall through */ }
+      if (typeof detail === "string") throw new Error(detail);
+      throw new Error("Check the email format and use a password of 12-128 characters.");
+    }
     throw new Error("Unable to sign in. Please try again or contact your dashboard administrator.");
   }
   return response.json() as Promise<T>;
@@ -92,4 +103,5 @@ export const auth = {
   login: (email: string, password: string) => authRequest<AuthUser>("/auth/login", { email, password }),
   me: () => authRequest<AuthUser>("/auth/me"),
   logout: () => authRequest<{ status: string }>("/auth/logout", {}),
+  register: (email: string, password: string) => authRequest<AuthUser>("/auth/register", { email, password }),
 };

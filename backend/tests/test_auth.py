@@ -121,3 +121,55 @@ def test_auth_errors_have_security_headers(client):
 
 def test_password_length_limit(client):
     assert login(client, password="x" * 129).status_code == 422
+
+
+NEW_EMAIL = "second@example.test"
+NEW_PASSWORD = "second-account-password-28"
+
+
+def register(client, email=NEW_EMAIL, password=NEW_PASSWORD):
+    return client.post("/auth/register", json={"email": email, "password": password}, headers=HEADERS)
+
+
+def test_register_requires_csrf_header(client):
+    response = client.post("/auth/register", json={"email": NEW_EMAIL, "password": NEW_PASSWORD})
+    assert response.status_code == 403
+
+
+def test_register_creates_account_with_argon2_hash_and_signs_in(client):
+    response = register(client, email=" SECOND@EXAMPLE.TEST ")
+    assert response.status_code == 200
+    assert response.json()["email"] == NEW_EMAIL
+    assert "password" not in str(response.json())
+    cookie = response.headers["set-cookie"]
+    assert "HttpOnly" in cookie and "SameSite=strict" in cookie
+    # Auto-sign-in: the dashboard works immediately with the registration cookie.
+    assert client.get("/auth/me").status_code == 200
+    assert client.get("/metrics/summary").status_code == 200
+    with SessionLocal() as db:
+        created = db.query(User).filter(User.email == NEW_EMAIL).first()
+        assert created is not None
+        assert created.password_hash.startswith("$argon2")
+
+
+def test_register_rejects_duplicate_email(client):
+    assert register(client).status_code == 200
+    client.cookies.clear()
+    assert register(client).status_code == 409
+
+
+def test_register_rejects_short_password(client):
+    assert register(client, password="short").status_code == 422
+
+
+def test_register_rejects_bad_email(client):
+    assert register(client, email="no-at-sign").status_code == 422
+
+
+def test_register_is_rate_limited(client):
+    for i in range(3):
+        assert register(client, email=f"rl-{i}@example.test").status_code == 200
+        client.cookies.clear()
+    response = register(client, email="rl-overflow@example.test")
+    assert response.status_code == 429
+    assert int(response.headers["retry-after"]) > 0
