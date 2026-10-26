@@ -9,7 +9,7 @@ Graders and stakeholders: this is the short version; the SRS has the full NFRs.
 
 | Principle | What we do | Where |
 |---|---|---|
-| **Data minimisation** | We never store names, emails or raw campus IDs. Only what a chart needs: date, department, program, quantity. | `models.py` (no PII columns), upload template (SCRUM-14) |
+| **Data minimisation** | We never store student names, student emails or raw campus IDs in service data. Dashboard staff account emails are stored separately for login. Only what a chart needs: date, department, program, quantity. | `models.py` (no PII columns), upload template (SCRUM-14) |
 | **Pseudonymisation** | Campus IDs are replaced by an HMAC-SHA256 fingerprint keyed with a secret the moment they arrive. Same student → same fingerprint (so we can count distinct students); no way back to the ID. | `models.hash_student_id`, `config.STUDENT_ID_HASH_SALT` |
 | **Aggregate only (BR-2)** | Any count of fewer than 5 students is shown as "<5". Leadership never sees a row per student. | `main.suppress()`, tested in `test_small_cell_suppression_never_leaks_tiny_counts` |
 | **Fail closed** | In production the app refuses to start with the default hash secret. | `config.py` (`APP_ENV == "production"` check) |
@@ -24,10 +24,7 @@ Graders and stakeholders: this is the short version; the SRS has the full NFRs.
 
 ## Still to do (tracked in JIRA)
 
-- **Authentication & roles (SCRUM-28, SCRUM-236):** local email/password with
-  bcrypt/argon2 hashing, session cookies flagged `HttpOnly; Secure; SameSite=Lax`,
-  role checked on every route, contributors scoped to their own department.
-  Rate-limit the login route. UMBC SSO documented as a future requirement.
+- **Roles (SCRUM-30/236):** authenticated users currently share read access to all aggregate dashboards. Department authorization, role management, and UMBC SSO remain separate stories.
 - **Uploads (SCRUM-33):** size limit, extension + content-type check, parse with
   pandas in memory (never save the raw file), hash the ID column and drop it
   before anything touches the database, reject columns that look like
@@ -43,3 +40,16 @@ Graders and stakeholders: this is the short version; the SRS has the full NFRs.
 
 Open a JIRA issue with the `security` label, or tell the Scrum Master directly.
 Do not post details in a public channel.
+
+## Implemented in SCRUM-28
+
+- Local dashboard accounts created with `python -m app.create_user`; no public signup or default credentials.
+- Argon2id password hashes. Session tokens are random, with only SHA-256 digests stored in SQL.
+- HttpOnly, SameSite=Strict session cookies; Secure when APP_ENV=production. No credentials or tokens in browser localStorage.
+- Server-enforced 30-minute idle expiry, session rotation at login, revocation at logout and when an account is inactive.
+- Generic credential errors and five failed attempts per client address in 15 minutes. Attempts survive API restarts.
+- Protected department/metrics routes and `/auth/me`; `/health` stays public.
+- Login/logout require the same-origin custom X-BNID-Request header; cross-origin requests with that header are not allowed by CORS. Use the frontend /api proxy.
+- The UI labels this as a separate dashboard account, not campus SSO.
+
+Deployment limits: the login limiter is serialized within one API worker. Use a shared atomic limiter (e.g. Redis) before multi-worker deployment. Configure trusted proxy addresses explicitly so client IP throttling is accurate. HTTPS, role enforcement, password recovery, user administration, and audit logging remain unfinished; continue to use fake data for this course demo.

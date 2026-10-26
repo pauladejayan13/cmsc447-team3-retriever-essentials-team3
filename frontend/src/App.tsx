@@ -1,22 +1,7 @@
-// App.tsx — the shell: sidebar on the left, one page on the right.
-//
-// The three pages live in src/pages/ (Overview, Uploads, Populations) and the
-// shared bits (KPI block, icons, page header) in src/ui.tsx.  This file only
-// decides WHICH page is showing and loads the department list once so every
-// page can share it.
-//
-// Login (SCRUM-28) is still disabled in the nav on purpose — it is out of scope
-// for the stakeholder mockup.
-//
-// Design notes (unchanged from the redesign):
-//   • Fixed 248px sidebar + fluid content, collapsing to a top bar under 780px.
-//   • KPI values are NOT boxed cards — border-top + dividers do the grouping.
-//   • Loading uses skeleton placeholders; empty ranges show an inline empty state.
-//   • Motion is CSS-only (staggered fade-up via --i) so we add no dependencies.
-
 import { useEffect, useState } from "react";
-import { api, Department } from "./api";
+import { api, auth, AuthUser, Department } from "./api";
 import { Icon } from "./ui";
+import Login from "./pages/Login";
 import Overview from "./pages/Overview";
 import Uploads from "./pages/Uploads";
 import Populations from "./pages/Populations";
@@ -25,6 +10,49 @@ import Populations from "./pages/Populations";
 type Page = "overview" | "uploads" | "populations";
 
 export default function App() {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [notice, setNotice] = useState("");
+  const [logoutError, setLogoutError] = useState("");
+  const [loggingOut, setLoggingOut] = useState(false);
+  useEffect(() => {
+    let active = true;
+    auth.me().then(u => { if (active) setUser(u); })
+      .catch(() => { /* No session: show the login form. */ })
+      .finally(() => { if (active) setChecking(false); });
+    const expired = () => { setUser(null); setNotice("Your session has ended. Please sign in again."); };
+    window.addEventListener("bnid:unauthorized", expired);
+    return () => { active = false; window.removeEventListener("bnid:unauthorized", expired); };
+  }, []);
+  // The server enforces expiry on every protected request. Also hide idle UI.
+  useEffect(() => {
+    if (!user) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        setUser(null);
+        setNotice("You were signed out after 30 minutes of inactivity.");
+        void auth.logout().catch(() => {});
+      }, 30 * 60 * 1000);
+    };
+    reset();
+    const events = ["pointerdown", "keydown", "scroll"];
+    events.forEach(e => window.addEventListener(e, reset));
+    return () => { clearTimeout(timer); events.forEach(e => window.removeEventListener(e, reset)); };
+  }, [user]);
+  async function logout() {
+    setLoggingOut(true); setLogoutError("");
+    try { await auth.logout(); setUser(null); setNotice("You have been logged out."); }
+    catch { setLogoutError("Could not log out. Check your connection and try again."); }
+    finally { setLoggingOut(false); }
+  }
+  if (checking) return <main className="auth-loading" role="status">Opening your dashboard…</main>;
+  if (!user) return <Login notice={notice} onLogin={u => { setUser(u); setNotice(""); }} />;
+  return <><Dashboard user={user} logout={logout} loggingOut={loggingOut} />{logoutError && <div className="logout-error" role="alert">{logoutError}</div>}</>;
+}
+
+function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () => void; loggingOut: boolean }) {
   const [page, setPage] = useState<Page>("overview");                 // which page is showing
   const [departments, setDepartments] = useState<Department[]>([]);   // shared by Overview + Uploads
   const [error, setError] = useState<string | null>(null);
@@ -36,7 +64,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <Sidebar page={page} onNavigate={setPage} />
+      <Sidebar page={page} onNavigate={setPage} user={user} logout={logout} loggingOut={loggingOut} />
 
       {/* key={page} forces a fresh mount on navigation so the .reveal animations replay. */}
       <main className="content" key={page}>
@@ -58,7 +86,7 @@ export default function App() {
    that switch pages instead of dead links.
    ============================================================ */
 
-function Sidebar({ page, onNavigate }: { page: Page; onNavigate: (p: Page) => void }) {
+function Sidebar({ page, onNavigate, user, logout, loggingOut }: { page: Page; onNavigate: (p: Page) => void; user: AuthUser; logout: () => void; loggingOut: boolean }) {
   // One nav entry per page: label, icon, and which Page it opens.
   const items: { id: Page; label: string; icon: () => JSX.Element }[] = [
     { id: "overview", label: "Overview", icon: Icon.Grid },
@@ -90,15 +118,14 @@ function Sidebar({ page, onNavigate }: { page: Page; onNavigate: (p: Page) => vo
               <it.icon /> {it.label}
             </button>
           ))}
-          <span className="nav-item is-disabled" title="Coming in SCRUM-28">
-            <Icon.Lock /> Login
-            <span className="tag">SCRUM-28</span>
-          </span>
+          <button type="button" className="nav-item" onClick={logout} disabled={loggingOut}>
+            <Icon.Lock /> {loggingOut ? "Logging out…" : "Log out"}
+          </button>
         </nav>
       </div>
 
       <div className="sidebar-footer">
-        <span className="live"><span className="dot" /> Mockup v0.2</span>
+        <span className="signed-in-email" title={user.email}>{user.email}</span>
         <span>Data is fake · Student IDs hashed</span>
       </div>
     </aside>

@@ -98,9 +98,9 @@ docker-compose.yml    starts all three containers
 SECURITY.md           privacy & security principles and where each lives in the code
 ```
 
-## How to add a feature (example: Login, SCRUM-28)
+## How to extend a feature (example: department roles, SCRUM-236)
 
-1. `git checkout -b SCRUM-28-login`
+1. `git checkout -b SCRUM-236-department-roles`
 2. Back end: add a `User` model in `models.py`, a new file `app/routers/auth.py` with the
    routes, and `app.include_router(...)` in `main.py`. Add a test in `tests/`.
 3. Front end: add a function in `api.ts`, then a page in `src/pages/` and a nav item in `App.tsx`.
@@ -129,9 +129,13 @@ built into the code and checked by tests, not left to good intentions.
   needed, and CI fails if a `.env` is ever committed.
 - **Dependencies stay patched.** `pip-audit`, `bandit` and `npm audit` run on every
   push; a known CVE fails the build.
-- **Not built yet (tracked in JIRA):** login + roles (SCRUM-28/236), upload
+- **Not built yet (tracked in JIRA):** department roles (SCRUM-236), upload
   validation on the server (SCRUM-33), audit log, HTTPS. Until login exists every
   route is public — it only ever serves aggregate numbers, but it is not ready for
   real use.
 
 Never commit `.env` or any real export from a department.
+
+## SCRUM-28 login
+
+See [SCRUM-28-SETUP.md](SCRUM-28-SETUP.md) for account creation, Windows setup, tests, and the scope of authentication. Existing metrics now require a session; `/health` remains public.

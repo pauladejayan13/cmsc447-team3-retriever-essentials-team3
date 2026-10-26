@@ -51,7 +51,8 @@ function qs(filters: Filters): string {
 
 /** Small wrapper so every call gets the same error handling. */
 async function getJSON<T>(path: string): Promise<T> {
-  const res = await fetch(BASE + path);
+  const res = await fetch(BASE + path, { credentials: "same-origin" });
+  if (res.status === 401) window.dispatchEvent(new Event("bnid:unauthorized"));
   if (!res.ok) throw new Error(`${path} failed: ${res.status}`);
   return res.json() as Promise<T>;
 }
@@ -62,4 +63,33 @@ export const api = {
   trend: (f: Filters) => getJSON<TrendPoint[]>("/metrics/trend" + qs(f)),
   byDepartment: (f: Filters) => getJSON<DepartmentTotals[]>("/metrics/by-department" + qs(f)),
   programs: (f: Filters) => getJSON<ProgramTotals[]>("/metrics/programs" + qs(f)),
+};
+
+
+export type AuthUser = { id: number; email: string };
+
+async function authRequest<T>(path: string, body?: object): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(BASE + path, {
+      method: body === undefined ? "GET" : "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-BNID-Request": "1" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Cannot reach the dashboard server. Check that the backend is running.");
+  }
+  if (!response.ok) {
+    if (response.status === 429) throw new Error("Too many attempts. Please wait 15 minutes before trying again.");
+    if (response.status === 401) throw new Error("Incorrect email or password.");
+    throw new Error("Unable to sign in. Please try again or contact your dashboard administrator.");
+  }
+  return response.json() as Promise<T>;
+}
+
+export const auth = {
+  login: (email: string, password: string) => authRequest<AuthUser>("/auth/login", { email, password }),
+  me: () => authRequest<AuthUser>("/auth/me"),
+  logout: () => authRequest<{ status: string }>("/auth/logout", {}),
 };
