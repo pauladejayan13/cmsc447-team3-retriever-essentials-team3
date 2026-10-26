@@ -111,3 +111,14 @@ def test_student_ids_are_never_stored_raw():
     assert len(h) == 64 and "AB12345" not in h          # 64-char hex fingerprint
     assert h == hash_student_id(" ab12345 ")             # same student → same hash
     assert h != hash_student_id("AB12346")               # different student → different hash
+
+
+def test_suppression_threshold():
+    """Counts from 0 to 4 are hidden; counts of 5 or more are visible."""
+    from app.main import suppress
+
+    for count in range(5):
+        assert suppress(count) == "<5"
+
+    assert suppress(5) == 5
+    assert suppress(10) == 10

@@ -116,9 +116,9 @@ export default function Overview({ departments }: { departments: Department[] })
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Monthly trend</h2>
-              <p className="panel-sub">{selectedDept?.kind === "engagement" ? "Attendance per month." : "Quantity delivered per month."}</p>
+              <p className="panel-sub">Student interactions per month.</p>
             </div>
-            <span className="panel-legend"><span className="legend-swatch" /> Quantity</span>
+            <span className="panel-legend"><span className="legend-swatch" /> Interactions</span>
           </div>
           {loading ? <div className="skeleton block" aria-hidden /> : trend.length === 0 ? (
             <EmptyState title="No interactions in this range" hint="Widen the date filter or clear it to see data." />
@@ -129,9 +129,9 @@ export default function Overview({ departments }: { departments: Department[] })
                 <XAxis dataKey="period" tickLine={false} axisLine={false} />
                 <YAxis tickLine={false} axisLine={false} width={52} tickFormatter={(v: number) => v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)} />
                 <Tooltip cursor={{ stroke: INK, strokeOpacity: 0.15, strokeWidth: 1 }} />
-                <Line type="monotone" dataKey="quantity" stroke={GOLD} strokeWidth={2}
-                      dot={{ r: 3, stroke: GOLD, strokeWidth: 2, fill: "#fff" }}
-                      activeDot={{ r: 5, stroke: INK, strokeWidth: 2, fill: GOLD }} name="Quantity" />
+                <Line type="monotone" dataKey="interactions" stroke={GOLD} strokeWidth={2}
+      dot={{ r: 3, stroke: GOLD, strokeWidth: 2, fill: "#fff" }}
+      activeDot={{ r: 5, stroke: INK, strokeWidth: 2, fill: GOLD }} name="Interactions" />
               </LineChart>
             </ResponsiveContainer>
           )}
