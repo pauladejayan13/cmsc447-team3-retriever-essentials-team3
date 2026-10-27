@@ -57,13 +57,60 @@ async function getJSON<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+// Rows the Uploads page sends to POST /uploads. Columns match the backend's
+// UploadRow Pydantic model; the browser applies the user's column mapping
+// before building these objects.
+export type UploadRow = {
+  date: string;
+  program: string;
+  quantity: number;
+  unit?: string;
+  student_id?: string;
+  population?: string;
+};
+export type UploadResult = { inserted: number; programs_created: string[] };
+
 export const api = {
   departments: () => getJSON<Department[]>("/departments"),
   summary: (f: Filters) => getJSON<Summary>("/metrics/summary" + qs(f)),
   trend: (f: Filters) => getJSON<TrendPoint[]>("/metrics/trend" + qs(f)),
   byDepartment: (f: Filters) => getJSON<DepartmentTotals[]>("/metrics/by-department" + qs(f)),
   programs: (f: Filters) => getJSON<ProgramTotals[]>("/metrics/programs" + qs(f)),
+  upload: (department_id: number, rows: UploadRow[]) =>
+    csrfPost<UploadResult>("/uploads", { department_id, rows }),
 };
+
+// CSRF-protected JSON POST used by state-changing endpoints that aren't
+// auth-flow-specific (so error messages stay generic, unlike authRequest).
+async function csrfPost<T>(path: string, body: object): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(BASE + path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-BNID-Request": "1" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Cannot reach the dashboard server. Check that the backend is running.");
+  }
+  if (response.status === 401) {
+    window.dispatchEvent(new Event("bnid:unauthorized"));
+    throw new Error("Your session has ended. Please sign in again.");
+  }
+  if (!response.ok) {
+    let detail: unknown;
+    try { detail = (await response.json()).detail; } catch { /* non-JSON body */ }
+    if (typeof detail === "string") throw new Error(detail);
+    if (Array.isArray(detail) && detail.length > 0 && typeof detail[0] === "object") {
+      // Pydantic validation errors come as [{loc: [...], msg: "..."}]. Surface the first one.
+      const first = detail[0] as { msg?: string; loc?: unknown[] };
+      throw new Error(`${first.msg ?? "Validation failed"}${first.loc ? ` (${first.loc.join(".")})` : ""}`);
+    }
+    throw new Error(`Request failed (${response.status}).`);
+  }
+  return response.json() as Promise<T>;
+}
 
 
 export type AuthUser = { id: number; email: string };

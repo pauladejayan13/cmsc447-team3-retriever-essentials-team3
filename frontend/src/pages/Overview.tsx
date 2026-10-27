@@ -130,8 +130,8 @@ export default function Overview({ departments }: { departments: Department[] })
                 <YAxis tickLine={false} axisLine={false} width={52} tickFormatter={(v: number) => v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)} />
                 <Tooltip cursor={{ stroke: INK, strokeOpacity: 0.15, strokeWidth: 1 }} />
                 <Line type="monotone" dataKey="interactions" stroke={GOLD} strokeWidth={2}
-      dot={{ r: 3, stroke: GOLD, strokeWidth: 2, fill: "#fff" }}
-      activeDot={{ r: 5, stroke: INK, strokeWidth: 2, fill: GOLD }} name="Interactions" />
+                      dot={{ r: 3, stroke: GOLD, strokeWidth: 2, fill: "#fff" }}
+                      activeDot={{ r: 5, stroke: INK, strokeWidth: 2, fill: GOLD }} name="Interactions" />
               </LineChart>
             </ResponsiveContainer>
           )}

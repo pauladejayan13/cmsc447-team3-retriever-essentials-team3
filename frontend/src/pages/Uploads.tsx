@@ -12,7 +12,7 @@
 // Everything else — file reading, preview, mapping — is real and stays.
 
 import { useMemo, useRef, useState } from "react";
-import type { Department } from "../api";
+import { api, type Department, type UploadRow } from "../api";
 import { Icon, PageHeader } from "../ui";
 
 // The standard columns every department maps its export onto (SCRUM-14).
@@ -43,7 +43,10 @@ function parseCsv(text: string): { headers: string[]; rows: Row[] } {
     return out;
   };
   const headers = split(lines[0] ?? "");
-  const rows = lines.slice(1, 201).map((l) => {          // preview caps at 200 rows
+  // Backend hard-caps a single POST at 10,000 rows (uploads.MAX_ROWS); match
+  // that here so the preview reflects what will actually be sent. The UI
+  // still slices to 10 for the on-screen table (further down).
+  const rows = lines.slice(1, 10_001).map((l) => {
     const cells = split(l); const r: Row = {};
     headers.forEach((h, i) => { r[h] = cells[i] ?? ""; });
     return r;
@@ -79,7 +82,17 @@ export default function Uploads({ departments }: { departments: Department[] }) 
   const inputRef = useRef<HTMLInputElement>(null);
 
   // ---- read the dropped/picked file in the browser --------------------------
+  // The file picker's `accept` attribute enforces this list for click-to-browse,
+  // but drag-and-drop bypasses `accept`, so we re-check here. Non-matching files
+  // are rejected cleanly instead of silently sitting in the dropzone.
+  const SUPPORTED = /\.(csv|xlsx|xls)$/i;
   const readFile = (file: File) => {
+    if (!SUPPORTED.test(file.name)) {
+      const ext = file.name.includes(".") ? file.name.split(".").pop() : "no extension";
+      setHeaders([]); setRows([]); setFileName("");
+      setToast(`"${file.name}" (.${ext}) isn't a supported file type. Use .csv, .xlsx, or .xls.`);
+      return;
+    }
     setFileName(file.name);
     if (!/\.csv$/i.test(file.name)) {
       // XLSX parsing happens server-side with pandas (SCRUM-33); preview CSV only for now.
@@ -109,13 +122,46 @@ export default function Uploads({ departments }: { departments: Department[] }) 
     return { missing, badDates };
   }, [mapping, rows]);
 
-  const canUpload = deptId !== "" && rows.length > 0 && problems.missing.length === 0 && problems.badDates === 0;
+  const [uploading, setUploading] = useState(false);
+  const canUpload = !uploading && deptId !== "" && rows.length > 0 && problems.missing.length === 0 && problems.badDates === 0;
 
-  const doUpload = () => {
-    const dept = departments.find((d) => String(d.id) === deptId)?.name ?? "Unknown";
-    setHistory((h) => [{ id: h.length + 1, dept, file: fileName, rows: rows.length, at: "Just now", status: "Validated" }, ...h]);
-    setToast(`${rows.length.toLocaleString()} rows validated for ${dept}. (Simulated — SCRUM-33 sends this to the API.)`);
-    setHeaders([]); setRows([]); setFileName("");
+  // SCRUM-33: real API call. Applies the user's column mapping client-side,
+  // sends the resulting rows to the server, which hashes student IDs,
+  // auto-creates missing programs within the department, and inserts rows
+  // tagged source="upload" so they can be distinguished from the seed.
+  const doUpload = async () => {
+    const dept = departments.find((d) => String(d.id) === deptId);
+    if (!dept) return;
+    const col = (key: string) => Object.keys(mapping).find((k) => mapping[k] === key);
+    const dateCol = col("date");
+    const programCol = col("program");
+    const quantityCol = col("quantity");
+    const unitCol = col("unit");
+    const studentCol = col("student_id");
+    const popCol = col("population");
+    const uploadRows: UploadRow[] = rows.map((r) => ({
+      date: dateCol ? r[dateCol] : "",
+      program: programCol ? r[programCol] : "",
+      quantity: quantityCol ? parseFloat(r[quantityCol] || "0") : 0,
+      unit: unitCol && r[unitCol] ? r[unitCol] : undefined,
+      student_id: studentCol && r[studentCol] ? r[studentCol] : undefined,
+      population: popCol && r[popCol] ? r[popCol] : undefined,
+    }));
+    setUploading(true);
+    try {
+      const result = await api.upload(dept.id, uploadRows);
+      const extra = result.programs_created.length
+        ? ` (created ${result.programs_created.length} new program${result.programs_created.length === 1 ? "" : "s"})`
+        : "";
+      setHistory((h) => [{ id: h.length + 1, dept: dept.name, file: fileName, rows: result.inserted, at: "Just now", status: "Validated" }, ...h]);
+      setToast(`${result.inserted.toLocaleString()} rows saved to ${dept.name}${extra}.`);
+      setHeaders([]); setRows([]); setFileName("");
+    } catch (err) {
+      setHistory((h) => [{ id: h.length + 1, dept: dept.name, file: fileName, rows: rows.length, at: "Just now", status: "Rejected" }, ...h]);
+      setToast(err instanceof Error ? err.message : "Upload failed. Please try again.");
+    } finally {
+      setUploading(false);
+    }
   };
 
   // ---- download a blank template CSV ---------------------------------------
@@ -204,7 +250,7 @@ export default function Uploads({ departments }: { departments: Department[] }) 
               {canUpload && <span className="check ok"><Icon.Check /> {rows.length} rows ready · nothing commits unless every row passes</span>}
               {deptId === "" && <span className="check bad"><Icon.Alert /> Pick a department first</span>}
             </div>
-            <button type="button" className="btn-primary" disabled={!canUpload} onClick={doUpload}>Upload {rows.length ? `${rows.length} rows` : ""}</button>
+            <button type="button" className="btn-primary" disabled={!canUpload} onClick={doUpload}>{uploading ? "Uploading…" : `Upload ${rows.length ? `${rows.length} rows` : ""}`}</button>
           </div>
         </section>
       )}

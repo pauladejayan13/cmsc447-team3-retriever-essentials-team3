@@ -27,6 +27,7 @@ from .config import CORS_ORIGINS, ENABLE_DOCS, SMALL_CELL_THRESHOLD, USD_PER_LB
 from .database import Base, engine, get_db
 from .models import Department, Interaction, Program
 from .auth import router as auth_router, current_user
+from .uploads import router as uploads_router
 
 # Create tables on startup if they don't exist yet (fine for a skeleton;
 # Sprint 2 should switch to Alembic migrations so schema changes are tracked).
@@ -42,6 +43,7 @@ app = FastAPI(
 )
 
 app.include_router(auth_router)
+app.include_router(uploads_router)
 
 # CORS = "which websites may call me".  Without this the browser blocks the
 # React app (port 5173) from talking to the API (port 8000).

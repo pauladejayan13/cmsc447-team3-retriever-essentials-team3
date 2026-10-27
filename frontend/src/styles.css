@@ -7,6 +7,8 @@
 :root {
   /* UMBC brand */
   --gold: #FDB515;          /* Retriever Gold */
+  --gold-hover: #EDAA11;    /* button hover state */
+  --gold-dark: #E4A000;     /* gold-on-gold border */
   --gold-soft: #FEF1C7;     /* pale wash for callouts */
   --gold-ink: #8A5A00;      /* readable text on --gold-soft */
 
@@ -29,9 +31,19 @@
   --danger: #9F2F2D;
   --danger-soft: #FDEBEC;
 
-  /* motion */
+  /* motion — Kowalski's stronger-than-default curves. ease-out for UI entrances
+     (starts fast, feels responsive); never ease-in on UI (it delays the first
+     frame — the one the user is watching most closely). */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur: 240ms;
+  --dur-fast: 160ms;    /* button press, color change */
+  --dur: 220ms;         /* dropdowns, hovers */
+  --dur-slow: 320ms;    /* modal-ish entrances */
+
+  /* focus — one ring, used everywhere a user can land */
+  --ring-gold: 0 0 0 3px rgba(253, 181, 21, 0.35);
+  --ring-ink: 0 0 0 3px rgba(10, 10, 10, 0.06);
 
   /* layout */
   --sidebar-w: 248px;
@@ -117,9 +129,13 @@ a { color: inherit; text-decoration: none; }
   color: #C7C7C6;
   font-size: 13.5px;
   border-left: 2px solid transparent;
-  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background var(--dur) var(--ease-out),
+              color var(--dur) var(--ease-out),
+              transform var(--dur-fast) var(--ease-out);
 }
 .nav-item:hover { background: #171717; color: #F2F2F2; }
+.nav-item:active { transform: scale(0.97); }
+.nav-item:focus-visible { outline: none; box-shadow: var(--ring-gold); }
 .nav-item.is-active {
   background: #141414;
   color: #FFFFFF;
@@ -546,14 +562,19 @@ button.nav-item.is-active { border-left-color: var(--gold); }
 .btn-primary, .btn-ghost {
   display: inline-flex; align-items: center; gap: 8px;
   padding: 9px 14px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 500;
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), transform 80ms ease;
+  transition: background var(--dur) var(--ease-out),
+              border-color var(--dur) var(--ease-out),
+              transform var(--dur-fast) var(--ease-out);
 }
 .btn-primary { background: var(--ink); color: #FFFFFF; border: 1px solid var(--ink); }
 .btn-primary:hover { background: var(--ink-2); }
-.btn-primary:active { transform: translateY(1px); }
+.btn-primary:active { transform: scale(0.97); }
+.btn-primary:focus-visible { outline: none; box-shadow: var(--ring-gold); }
 .btn-primary[disabled] { opacity: 0.35; cursor: not-allowed; }
 .btn-ghost { background: var(--surface); color: var(--ink); border: 1px solid var(--border-strong); }
 .btn-ghost:hover { background: var(--surface-2); }
+.btn-ghost:active { transform: scale(0.97); }
+.btn-ghost:focus-visible { outline: none; box-shadow: var(--ring-ink); }
 
 /* ---------- uploads page ---------- */
 .upload-grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 20px; }
@@ -610,50 +631,207 @@ button.nav-item.is-active { border-left-color: var(--gold); }
 /* KPI row grows to fit 4 blocks (service departments show lbs / $ / visits / students) */
 .kpis { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 
-/* SCRUM-28 — UMBC-inspired dashboard sign-in; local accounts, not campus SSO. */
-.login-page { min-height: 100dvh; display: flex; flex-direction: column; background: #f3f3f1; font-family: Arial, Helvetica, sans-serif; }
-.login-header { background: #111; border-bottom: 5px solid #fdb515; color: white; }
-.login-header-inner { max-width: 1120px; padding: 23px 36px; margin: auto; display: flex; align-items: center; gap: 24px; }
-.login-wordmark { font-size: 39px; font-weight: 900; letter-spacing: -2px; line-height: 1; }
-.login-wordmark-dot { color: #fdb515; }
-.login-header-label { padding-left: 24px; border-left: 1px solid #555; font-size: 11px; letter-spacing: 2px; }
-.login-main { width: 100%; max-width: 570px; margin: 0 auto; padding: 48px 24px 40px; flex: 1; }
-.login-heading { text-align: center; margin-bottom: 28px; }
-.login-eyebrow { color: #676767; font-size: 10px; font-weight: 700; letter-spacing: 2px; }
-.login-heading h1 { font-size: 29px; line-height: 1.2; letter-spacing: -.8px; margin: 13px 0 12px; }
-.login-heading > p { color: #666; font-size: 14px; line-height: 1.5; }
-.login-card { background: white; border: 1px solid #ddd; border-top: 4px solid #fdb515; border-radius: 3px; padding: 30px 34px 0; box-shadow: 0 6px 20px #00000006; }
+/* SCRUM-28 — UMBC-inspired dashboard sign-in; local accounts, not campus SSO.
+   Palette tracks the dashboard tokens so the login and the app feel like one
+   product. Entry: scale(0.98) + translateY(8px) + opacity, custom ease-out.
+   Press feedback on anything the user clicks. Blur bridge on signin ↔ signup. */
+.login-page {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+.login-header { background: var(--ink); border-bottom: 4px solid var(--gold); color: #FFFFFF; }
+.login-header-inner { max-width: 1120px; padding: 22px 36px; margin: auto; display: flex; align-items: center; gap: 24px; }
+.login-wordmark { font-size: 38px; font-weight: 800; letter-spacing: -0.04em; line-height: 1; }
+.login-wordmark-dot { color: var(--gold); }
+.login-header-label {
+  padding-left: 24px; border-left: 1px solid #2A2A2A;
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 11px; letter-spacing: 0.16em; color: #9A9A99;
+}
+.login-main { width: 100%; max-width: 540px; margin: 0 auto; padding: 56px 24px 40px; flex: 1; }
+.login-heading { text-align: center; margin-bottom: 32px; }
+.login-eyebrow {
+  color: var(--muted); font-size: 10.5px; font-weight: 500; letter-spacing: 0.16em; text-transform: uppercase;
+  font-family: "Geist Mono", ui-monospace, monospace;
+}
+.login-heading h1 {
+  font-size: clamp(1.75rem, 3vw, 2.1rem); line-height: 1.1; letter-spacing: -0.025em;
+  font-weight: 600; margin: 14px 0 10px; color: var(--ink);
+}
+.login-heading > p { color: var(--muted); font-size: 14px; line-height: 1.5; margin: 0; }
+
+/* Entry: whole card arrives from 8px below with a scale assist. */
+.login-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--gold);
+  border-radius: var(--radius);
+  padding: 30px 34px 0;
+  /* No resting shadow — the --canvas → --surface tone step does the lifting. */
+  animation: login-in var(--dur-slow) var(--ease-out) both;
+  /* Mode-swap transition — Apple fluid rule: materialize (scale + blur
+     together), decompose into independent properties, interruptible via
+     the ref-based cancel in Login.tsx. Both animate from the current
+     rendered value so a mid-flight click never jumps. */
+  transition: filter var(--dur) var(--ease-out),
+              transform var(--dur) var(--ease-out);
+}
+.login-card[data-switching="1"] { filter: blur(2px); transform: scale(0.985); }
+@keyframes login-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 .login-card-title { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
-.login-lock { background: #fef1c7; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; }
-.login-card h2 { margin: 0 0 6px; font-size: 20px; }
-.login-card-title p { margin: 0; color: #666; font-size: 13px; }
-.login-card label { display: block; font-size: 13px; font-weight: 700; margin: 20px 0 9px; }
-.login-card input { width: 100%; min-width: 0; height: 47px; background: #fff; border: 1px solid #aaa; border-radius: 3px; padding: 0 13px; font-size: 16px; }
-.login-card input:focus-visible, .login-page button:focus-visible, .login-help summary:focus-visible { outline: 3px solid #986800; outline-offset: 3px; }
+.login-lock {
+  background: var(--gold-soft); color: var(--gold-ink);
+  width: 44px; height: 44px; border-radius: 999px; display: grid; place-items: center; flex-shrink: 0;
+}
+.login-card h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; letter-spacing: -0.015em; color: var(--ink); }
+.login-card-title p { margin: 0; color: var(--muted); font-size: 13px; }
+
+/* Fields fade up with a short cascade; CSS counter wires the stagger index. */
+.login-card form { counter-reset: field; }
+.login-card label {
+  display: block; font-size: 12.5px; font-weight: 500; margin: 18px 0 8px; color: var(--ink-2);
+  letter-spacing: -0.005em;
+  counter-increment: field;
+  opacity: 0; transform: translateY(6px);
+  animation: field-in 360ms var(--ease-out) forwards;
+  animation-delay: calc(60ms * counter(field));
+}
+.login-card input {
+  width: 100%; min-width: 0; height: 46px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  padding: 0 14px; font-size: 15px; color: var(--ink);
+  transition: border-color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out);
+  opacity: 0; transform: translateY(6px);
+  animation: field-in 360ms var(--ease-out) forwards;
+  animation-delay: calc(60ms * counter(field) + 20ms);
+}
+@keyframes field-in { to { opacity: 1; transform: translateY(0); } }
+.login-card input:hover { border-color: var(--ink-2); }
+.login-card input:focus-visible {
+  outline: none;
+  border-color: var(--gold);
+  box-shadow: var(--ring-gold);
+}
+
 .login-password { position: relative; }
-.login-password input { padding-right: 70px; }
-.login-reveal { position: absolute; right: 3px; top: 3px; bottom: 3px; border: 0; background: transparent; padding: 0 13px; text-decoration: underline; font-size: 12px; }
-.login-submit { width: 100%; display: flex; align-items: center; justify-content: space-between; height: 48px; border: 1px solid #e4a000; border-radius: 3px; background: #fdb515; color: #111; font-weight: 700; padding: 0 18px; margin-top: 25px; }
-.login-submit:hover { background: #edaa11; }
-.login-submit:disabled { opacity: .65; cursor: wait; }
-.login-help { margin: 22px 0; font-size: 12px; line-height: 1.6; }
-.login-help summary { cursor: pointer; text-decoration: underline; }
-.login-help p { color: #555; }
-.login-account-note { margin: 0 -34px; padding: 19px 34px; border-top: 1px solid #e5e5e5; background: #fafafa; font-size: 12px; line-height: 1.6; }
-.login-account-note p { margin: 5px 0 0; color: #666; }
-.login-error { padding: 12px; color: #842322; background: #fdebec; border-left: 3px solid #9f2f2d; font-size: 13px; line-height: 1.5; }
-.login-notice { background: #fef1c7; padding: 12px; font-size: 13px; line-height: 1.5; }
-.login-signout-note { text-align: center; color: #666; font-size: 12px; margin: 22px 0 0; }
-.login-footer { padding: 21px 36px; border-top: 1px solid #ddd; display: flex; justify-content: space-between; gap: 15px; color: #666; font-size: 11px; }
-.auth-loading { min-height: 100dvh; display: grid; place-items: center; }
+.login-password input { padding-right: 80px; }
+.login-reveal {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  min-height: 38px; min-width: 56px;
+  border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 500;
+  padding: 8px 12px; border-radius: var(--radius-sm);
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+.login-reveal:hover { color: var(--ink); background: var(--surface-2); }
+.login-reveal:active { transform: translateY(-50%) scale(0.95); }
+.login-reveal:focus-visible { outline: none; color: var(--ink); box-shadow: var(--ring-gold); }
+
+.login-submit {
+  width: 100%; display: flex; align-items: center; justify-content: space-between;
+  height: 48px; padding: 0 18px; margin-top: 26px;
+  border: 1px solid var(--gold-dark); border-radius: var(--radius-sm);
+  background: var(--gold); color: var(--ink); font-weight: 600; font-size: 14px;
+  letter-spacing: -0.005em;
+  transition: background var(--dur) var(--ease-out),
+              transform var(--dur-fast) var(--ease-out),
+              box-shadow var(--dur) var(--ease-out);
+}
+.login-submit:hover { background: var(--gold-hover); }
+.login-submit:active { transform: scale(0.98); }
+.login-submit:focus-visible { outline: none; box-shadow: var(--ring-gold); }
+.login-submit:disabled { opacity: 0.6; cursor: wait; }
+.login-submit span { transition: transform var(--dur) var(--ease-out); }
+.login-submit:hover span { transform: translateX(3px); }
+
+.login-mode-switch { margin-top: 20px; font-size: 13px; text-align: center; color: var(--muted); }
+.login-mode-link {
+  background: transparent; border: 0; padding: 8px 10px; margin-left: 2px;
+  min-height: 36px;
+  color: var(--ink); font-weight: 500; cursor: pointer;
+  border-radius: var(--radius-sm);
+  text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 3px; text-decoration-thickness: 2px;
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+.login-mode-link:hover { background: var(--gold-soft); color: var(--gold-ink); }
+.login-mode-link:focus-visible { outline: none; box-shadow: var(--ring-gold); }
+
+.login-help { margin: 22px 0 4px; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+.login-help summary { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.login-help summary:focus-visible { outline: none; color: var(--ink); }
+.login-help p { color: var(--muted); margin: 8px 0 0; }
+
+.login-account-note {
+  margin: 24px -34px 0; padding: 18px 34px;
+  border-top: 1px solid var(--border); background: var(--surface-2);
+  font-size: 12.5px; line-height: 1.6; color: var(--muted);
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.login-account-note strong { color: var(--ink); font-weight: 600; }
+.login-account-note p { margin: 5px 0 0; }
+
+.login-error {
+  padding: 11px 14px; margin-top: 14px;
+  color: var(--danger); background: var(--danger-soft);
+  border-left: 3px solid var(--danger); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  font-size: 13px; line-height: 1.5;
+  animation: shake 320ms var(--ease-out);
+}
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  50% { transform: translateX(3px); }
+  75% { transform: translateX(-2px); }
+}
+.login-notice {
+  background: var(--gold-soft); color: var(--gold-ink);
+  padding: 11px 14px; border-radius: var(--radius-sm);
+  font-size: 13px; line-height: 1.5; margin-bottom: 4px;
+}
+.login-signout-note { text-align: center; color: var(--muted); font-size: 12px; margin: 24px 0 0; }
+.login-footer {
+  padding: 22px 36px; border-top: 1px solid var(--border);
+  display: flex; justify-content: space-between; gap: 15px;
+  color: var(--muted); font-size: 11px;
+  font-family: "Geist Mono", ui-monospace, monospace; letter-spacing: 0.04em;
+}
+.auth-loading {
+  min-height: 100dvh; display: grid; place-items: center;
+  color: var(--muted); font-size: 14px;
+}
 .signed-in-email { overflow-wrap: anywhere; }
-.logout-error { position: fixed; bottom: 20px; right: 20px; padding: 15px; background: #fdebec; color: #842322; max-width: 350px; }
+.logout-error {
+  position: fixed; bottom: 20px; right: 20px;
+  padding: 12px 16px; background: var(--danger-soft); color: var(--danger);
+  border: 1px solid rgba(159, 47, 45, 0.15); border-radius: var(--radius-sm);
+  max-width: 350px; font-size: 13px;
+  animation: toast-in 240ms var(--ease-out);
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* Accounts page — reuse the login card so it feels first-class. */
+.account-card { max-width: 540px; margin: 24px auto 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .login-card, .login-card label, .login-card input, .logout-error { animation: none; opacity: 1; transform: none; }
+  .login-card[data-switching="1"] { filter: none; transform: none; }
+  .login-error { animation: none; }
+  .login-submit:hover span { transform: none; }
+}
 @media (max-width: 600px) {
   .login-header-inner { padding: 20px; gap: 16px; }
-  .login-header-label { padding-left: 16px; font-size: 9px; letter-spacing: 1px; }
-  .login-main { padding: 32px 16px; }
+  .login-header-label { padding-left: 16px; font-size: 9px; letter-spacing: 0.14em; }
+  .login-main { padding: 36px 16px; }
   .login-heading h1 { font-size: 25px; }
-  .login-card { padding: 25px 22px 0; }
-  .login-account-note { margin: 0 -22px; padding: 18px 22px; }
+  .login-card { padding: 26px 22px 0; }
+  .login-account-note { margin: 24px -22px 0; padding: 18px 22px; }
   .login-footer { flex-direction: column; text-align: center; padding: 20px; }
 }

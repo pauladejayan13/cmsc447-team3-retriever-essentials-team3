@@ -38,7 +38,7 @@ export default function Accounts() {
         title="Create a dashboard account"
         subtitle="Give another staff member access. The account signs in with the password you choose here."
       />
-      <section className="login-card" aria-labelledby="create-account-heading" style={{ maxWidth: 570, margin: "24px auto 0" }}>
+      <section className="login-card account-card" aria-labelledby="create-account-heading">
         <div className="login-card-title">
           <span className="login-lock" aria-hidden="true">
             <svg width="23" height="25" viewBox="0 0 24 26" fill="none" stroke="currentColor" strokeWidth="1.7">

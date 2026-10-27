@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { auth, AuthUser } from "../api";
 
 type Mode = "signin" | "signup";
@@ -11,15 +11,29 @@ export default function Login({ onLogin, notice }: { onLogin: (user: AuthUser) =
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Signin ↔ signup toggle. Pairs a blur with a subtle scale so the card
+  // "materializes" through the swap rather than fading. Interruptible: if the
+  // user double-clicks, pending timers are cancelled and the next transition
+  // starts from the card's current rendered state (Apple fluid-interface rule).
+  const [switching, setSwitching] = useState(false);
+  const pending = useRef<number[]>([]);
+  const clearPending = () => { pending.current.forEach(clearTimeout); pending.current = []; };
+  useEffect(() => clearPending, []);
 
   const isSignup = mode === "signup";
 
   function switchMode(next: Mode) {
-    setMode(next);
+    if (next === mode) return;
+    clearPending();
+    setSwitching(true);
     setError("");
-    setPassword("");
-    setConfirm("");
     setVisible(false);
+    pending.current.push(window.setTimeout(() => {
+      setMode(next);
+      setPassword("");
+      setConfirm("");
+    }, 90));
+    pending.current.push(window.setTimeout(() => setSwitching(false), 220));
   }
 
   async function submit(event: FormEvent) {
@@ -55,7 +69,7 @@ export default function Login({ onLogin, notice }: { onLogin: (user: AuthUser) =
         <h1>{isSignup ? "Create your dashboard account" : "Log in to your dashboard"}</h1>
         <p>One place to understand how we support our students.</p>
       </div>
-      <section className="login-card" aria-labelledby="account-heading">
+      <section className="login-card" aria-labelledby="account-heading" data-switching={switching ? "1" : "0"}>
         <div className="login-card-title">
           <span className="login-lock" aria-hidden="true"><svg width="23" height="25" viewBox="0 0 24 26" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="4" y="11" width="16" height="12" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4M12 16v3"/></svg></span>
           <div><h2 id="account-heading">{isSignup ? "New dashboard account" : "Dashboard account"}</h2><p>{isSignup ? "Choose an email and password you will remember" : "For authorized staff and leadership"}</p></div>
@@ -76,10 +90,10 @@ export default function Login({ onLogin, notice }: { onLogin: (user: AuthUser) =
           {error && <p className="login-error" id="login-error" role="alert">{error}</p>}
           <button className="login-submit" type="submit" disabled={busy}>{busy ? (isSignup ? "Creating…" : "Signing in…") : (isSignup ? "Create account" : "Log In")}<span aria-hidden="true">→</span></button>
         </form>
-        <p className="login-mode-switch" style={{ marginTop: 20, fontSize: 13, textAlign: "center" }}>
+        <p className="login-mode-switch">
           {isSignup
-            ? <>Already have an account? <button type="button" className="login-reveal" style={{ position: "static", padding: 0 }} onClick={() => switchMode("signin")}>Sign in</button></>
-            : <>Need an account? <button type="button" className="login-reveal" style={{ position: "static", padding: 0 }} onClick={() => switchMode("signup")}>Create one</button></>}
+            ? <>Already have an account? <button type="button" className="login-mode-link" onClick={() => switchMode("signin")}>Sign in</button></>
+            : <>Need an account? <button type="button" className="login-mode-link" onClick={() => switchMode("signup")}>Create one</button></>}
         </p>
         <details className="login-help"><summary>Need help signing in?</summary><p>Ask your dashboard administrator to create an account or help restore access. For local setup, follow the SCRUM-28 guide included with the project.</p></details>
         <div className="login-account-note"><strong>A separate dashboard account</strong><p>This class project does not use myUMBC single sign-on. Use your dashboard password, not your UMBC password.</p></div>
