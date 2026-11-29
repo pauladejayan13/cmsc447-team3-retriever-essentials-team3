@@ -89,6 +89,23 @@ def test_session_expires(client):
     assert client.get("/auth/me").status_code == 401
 
 
+def test_session_timer_resets_on_activity(client):
+    """SCRUM-31: each authenticated request must push last_seen forward so a
+    user who is clicking around never gets booted at the 30-minute mark."""
+    login(client)
+    near_expiry = time.time() - (IDLE_SECONDS - 60)
+    with SessionLocal() as db:
+        session = db.query(LoginSession).first()
+        session.last_seen = near_expiry
+        db.commit()
+    assert client.get("/auth/me").status_code == 200
+    with SessionLocal() as db:
+        refreshed = db.query(LoginSession).first().last_seen
+    # Fresh activity resets the clock from ~29 minutes ago to roughly now.
+    assert refreshed > near_expiry + 60
+    assert time.time() - refreshed < 5
+
+
 def test_inactive_user_loses_existing_session(client):
     login(client)
     with SessionLocal() as db:
