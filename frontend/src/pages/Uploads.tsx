@@ -9,8 +9,8 @@
 //   4. click Upload — we POST the file again with the chosen mapping;
 //      the server validates each row and commits all-or-nothing.
 
-import { useMemo, useRef, useState } from "react";
-import { api, type Department } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, type Department, type UploadHistoryRow } from "../api";
 import { Icon, PageHeader } from "../ui";
 
 // Standard columns an uploader can map source columns onto (SCRUM-14/FR-6).
@@ -28,7 +28,12 @@ const TEMPLATE_COLUMNS = [
 ] as const;
 
 type Row = Record<string, string>;
-type HistoryEntry = { id: number; dept: string; file: string; rows: number; at: string; status: "Validated" | "Rejected" };
+
+function formatTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+}
 
 export default function Uploads({ departments }: { departments: Department[] }) {
   const [deptId, setDeptId] = useState<string>("");
@@ -39,13 +44,19 @@ export default function Uploads({ departments }: { departments: Department[] }) 
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [dragOver, setDragOver] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [history, setHistory] = useState<HistoryEntry[]>([
-    { id: 2, dept: "Retriever Essentials", file: "pantrysoft_aug_2026.csv", rows: 1842, at: "Sep 2, 2026", status: "Validated" },
-    { id: 1, dept: "Student Engagement", file: "myumbc_events_aug.xlsx", rows: 312, at: "Sep 1, 2026", status: "Validated" },
-  ]);
+  const [history, setHistory] = useState<UploadHistoryRow[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Load recent-uploads history on mount (SCRUM-34).
+  const refreshHistory = () => {
+    api.listUploads()
+      .then((list) => { setHistory(list); setHistoryError(null); })
+      .catch((e) => setHistoryError(e instanceof Error ? e.message : String(e)));
+  };
+  useEffect(refreshHistory, []);
 
   const resetPreview = () => {
     setFile(null); setHeaders([]); setRows([]); setTotalRows(0); setMapping({});
@@ -105,12 +116,12 @@ export default function Uploads({ departments }: { departments: Department[] }) 
       const extra = result.programs_created.length
         ? ` (created ${result.programs_created.length} new program${result.programs_created.length === 1 ? "" : "s"})`
         : "";
-      setHistory((h) => [{ id: h.length + 1, dept: dept.name, file: file.name, rows: result.inserted, at: "Just now", status: "Validated" }, ...h]);
       setToast(`${result.inserted.toLocaleString()} rows saved to ${dept.name}${extra}.`);
       resetPreview();
+      refreshHistory();
     } catch (err) {
-      setHistory((h) => [{ id: h.length + 1, dept: dept.name, file: file.name, rows: totalRows, at: "Just now", status: "Rejected" }, ...h]);
       setToast(err instanceof Error ? err.message : "Upload failed. Please try again.");
+      refreshHistory();
     } finally {
       setUploading(false);
     }
@@ -212,18 +223,29 @@ export default function Uploads({ departments }: { departments: Department[] }) 
 
       {toast && <div className="toast reveal" role="status"><Icon.Check /> {toast}</div>}
 
-      {/* ---------- history ---------- */}
+      {/* ---------- history (SCRUM-34) ---------- */}
       <section className="panel reveal" style={{ ["--i" as string]: 3, marginTop: 20 }}>
         <div className="panel-head"><div><h2 className="panel-title">Recent uploads</h2><p className="panel-sub">Who uploaded what, and whether it passed validation.</p></div></div>
-        <table className="data-table">
-          <thead><tr><th>Department</th><th>File</th><th className="num">Rows</th><th>When</th><th>Status</th></tr></thead>
-          <tbody>
-            {history.map((u) => (
-              <tr key={u.id}><td>{u.dept}</td><td>{u.file}</td><td className="num">{u.rows.toLocaleString()}</td><td>{u.at}</td>
-                <td><span className={"status " + (u.status === "Validated" ? "ok" : "bad")}>{u.status}</span></td></tr>
-            ))}
-          </tbody>
-        </table>
+        {historyError && <div className="error-banner" role="alert"><Icon.Alert /> {historyError}</div>}
+        {history.length === 0 && !historyError ? (
+          <p className="kpi-hint">No uploads yet.</p>
+        ) : (
+          <table className="data-table">
+            <thead><tr><th>Department</th><th>File</th><th>Uploader</th><th className="num">Rows</th><th>When</th><th>Status</th></tr></thead>
+            <tbody>
+              {history.map((u) => (
+                <tr key={u.id}>
+                  <td>{u.department}</td>
+                  <td>{u.file_name}</td>
+                  <td>{u.uploader}</td>
+                  <td className="num">{u.row_count.toLocaleString()}</td>
+                  <td>{formatTimestamp(u.timestamp)}</td>
+                  <td><span className={"status " + (u.status === "accepted" ? "ok" : "bad")}>{u.status}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </section>
     </>
   );

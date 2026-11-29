@@ -66,6 +66,17 @@ export type UploadPreview = {
 };
 export type UploadResult = { inserted: number; programs_created: string[]; errors: unknown[] };
 
+// One row of the "Recent uploads" table (SCRUM-34).
+export type UploadHistoryRow = {
+  id: number;
+  department: string;
+  file_name: string;
+  uploader: string;
+  row_count: number;
+  status: string;
+  timestamp: string;
+};
+
 export const api = {
   departments: () => getJSON<Department[]>("/departments"),
   summary: (f: Filters) => getJSON<Summary>("/metrics/summary" + qs(f)),
@@ -79,6 +90,7 @@ export const api = {
       department_id: String(department_id),
       mapping: JSON.stringify(mapping),
     }),
+  listUploads: () => getJSON<UploadHistoryRow[]>("/uploads"),
 };
 
 // CSRF-protected multipart upload for state-changing endpoints with files.

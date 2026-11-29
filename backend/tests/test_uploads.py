@@ -1,5 +1,5 @@
-"""SCRUM-33 upload endpoint tests. Multipart file + mapping; all-or-nothing;
-dup detection; audit log."""
+"""SCRUM-33/34 upload endpoint tests. Multipart file + mapping; all-or-nothing;
+history read-back; dup detection; audit log."""
 import io
 import json
 
@@ -336,3 +336,29 @@ def test_upload_writes_audit_log_on_rejection(client):
     assert after == before + 1
 
 
+# ---------------------------------------------------------------------------
+# SCRUM-34: history
+# ---------------------------------------------------------------------------
+def test_uploads_history_lists_newest_first(client):
+    dept_id = service_dept_id()
+    with SessionLocal() as db:
+        db.execute(delete(Upload))
+        db.commit()
+    assert post_upload(client, dept_id, default_rows(n=1, start_day=10), file_name="first.csv").status_code == 200
+    assert post_upload(client, dept_id, default_rows(n=1, start_day=11), file_name="second.csv").status_code == 200
+
+    response = client.get("/uploads")
+    assert response.status_code == 200
+    body = response.json()
+    assert [u["file_name"] for u in body[:2]] == ["second.csv", "first.csv"]
+    first = body[0]
+    assert first["department"]
+    assert first["uploader"] == EMAIL
+    assert first["row_count"] == 1
+    assert first["status"] == "accepted"
+    assert "timestamp" in first
+
+
+def test_uploads_history_requires_auth():
+    with TestClient(app) as browser:
+        assert browser.get("/uploads").status_code == 401

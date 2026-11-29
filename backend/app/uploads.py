@@ -256,3 +256,35 @@ def create_upload(
     db.commit()
 
     return {"inserted": len(validated), "programs_created": programs_created, "errors": []}
+
+
+@router.get("", dependencies=[Depends(current_user)])
+def list_uploads(db: Session = Depends(get_db)) -> list[dict]:
+    """SCRUM-34: upload history, newest first. Powers the 'Recent uploads' table."""
+    rows = db.execute(
+        select(
+            Upload.id,
+            Department.name,
+            Upload.file_name,
+            User.email,
+            Upload.row_count,
+            Upload.status,
+            Upload.created_at,
+        )
+        .join(Department, Department.id == Upload.department_id)
+        .join(User, User.id == Upload.uploader_id)
+        .order_by(Upload.created_at.desc())
+        .limit(100)
+    ).all()
+    return [
+        {
+            "id": id_,
+            "department": dept,
+            "file_name": fn,
+            "uploader": email,
+            "row_count": rc,
+            "status": status,
+            "timestamp": ts.isoformat() if isinstance(ts, datetime) else str(ts),
+        }
+        for id_, dept, fn, email, rc, status, ts in rows
+    ]
