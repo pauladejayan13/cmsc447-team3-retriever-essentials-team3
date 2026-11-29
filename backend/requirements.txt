@@ -4,8 +4,8 @@ starlette>=1.3.1          # FastAPI's base; pinned up because older versions hav
 uvicorn[standard]>=0.53   # the server that runs FastAPI
 sqlalchemy==2.0.*         # talks to the database using Python classes (models.py)
 psycopg2-binary==2.9.*    # PostgreSQL driver used by SQLAlchemy
-# pandas + openpyxl are added when the upload story (SCRUM-33) starts.
-# Use 'pandas>=2.3' — older pins have no prebuilt wheel for Python 3.14.
+pandas>=2.3               # SCRUM-33: parses uploaded CSV/XLSX in memory
+openpyxl>=3.1             # SCRUM-33: pandas backend for .xlsx/.xls files
 python-multipart==0.0.*   # needed by FastAPI for file uploads
 pytest>=9.0.3              # test runner (older 8.x has a CVE per pip-audit)
 httpx>=0.27               # used by FastAPI's TestClient

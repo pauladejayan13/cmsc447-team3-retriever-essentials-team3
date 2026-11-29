@@ -57,18 +57,14 @@ async function getJSON<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-// Rows the Uploads page sends to POST /uploads. Columns match the backend's
-// UploadRow Pydantic model; the browser applies the user's column mapping
-// before building these objects.
-export type UploadRow = {
-  date: string;
-  program: string;
-  quantity: number;
-  unit?: string;
-  student_id?: string;
-  population?: string;
+// Server-side preview response for the uploads mapping screen (SCRUM-33).
+export type UploadPreview = {
+  columns: string[];
+  rows: Record<string, string>[];
+  row_count: number;
+  file_name: string;
 };
-export type UploadResult = { inserted: number; programs_created: string[] };
+export type UploadResult = { inserted: number; programs_created: string[]; errors: unknown[] };
 
 export const api = {
   departments: () => getJSON<Department[]>("/departments"),
@@ -76,20 +72,27 @@ export const api = {
   trend: (f: Filters) => getJSON<TrendPoint[]>("/metrics/trend" + qs(f)),
   byDepartment: (f: Filters) => getJSON<DepartmentTotals[]>("/metrics/by-department" + qs(f)),
   programs: (f: Filters) => getJSON<ProgramTotals[]>("/metrics/programs" + qs(f)),
-  upload: (department_id: number, rows: UploadRow[]) =>
-    csrfPost<UploadResult>("/uploads", { department_id, rows }),
+  previewUpload: (file: File) => csrfMultipart<UploadPreview>("/uploads/preview", { file }),
+  upload: (file: File, department_id: number, mapping: Record<string, string>) =>
+    csrfMultipart<UploadResult>("/uploads", {
+      file,
+      department_id: String(department_id),
+      mapping: JSON.stringify(mapping),
+    }),
 };
 
-// CSRF-protected JSON POST used by state-changing endpoints that aren't
-// auth-flow-specific (so error messages stay generic, unlike authRequest).
-async function csrfPost<T>(path: string, body: object): Promise<T> {
+// CSRF-protected multipart upload for state-changing endpoints with files.
+// Surfaces both plain string details and our {message, errors[]} payload.
+async function csrfMultipart<T>(path: string, parts: Record<string, string | File>): Promise<T> {
+  const form = new FormData();
+  Object.entries(parts).forEach(([k, v]) => form.append(k, v));
   let response: Response;
   try {
     response = await fetch(BASE + path, {
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-BNID-Request": "1" },
-      body: JSON.stringify(body),
+      headers: { "X-BNID-Request": "1" },
+      body: form,
     });
   } catch {
     throw new Error("Cannot reach the dashboard server. Check that the backend is running.");
@@ -102,8 +105,13 @@ async function csrfPost<T>(path: string, body: object): Promise<T> {
     let detail: unknown;
     try { detail = (await response.json()).detail; } catch { /* non-JSON body */ }
     if (typeof detail === "string") throw new Error(detail);
+    // Our per-row errors come as {message, errors: [{row, field, error}]}.
+    if (detail && typeof detail === "object" && "message" in (detail as object)) {
+      const d = detail as { message: string; errors?: { row: number; field: string; error: string }[] };
+      const first = d.errors?.[0];
+      throw new Error(first ? `${d.message} First: row ${first.row} ${first.field} — ${first.error}` : d.message);
+    }
     if (Array.isArray(detail) && detail.length > 0 && typeof detail[0] === "object") {
-      // Pydantic validation errors come as [{loc: [...], msg: "..."}]. Surface the first one.
       const first = detail[0] as { msg?: string; loc?: unknown[] };
       throw new Error(`${first.msg ?? "Validation failed"}${first.loc ? ` (${first.loc.join(".")})` : ""}`);
     }

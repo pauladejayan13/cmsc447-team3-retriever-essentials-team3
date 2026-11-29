@@ -1,163 +1,115 @@
-// pages/Uploads.tsx — the batch-upload workflow the stakeholders asked for.
+// pages/Uploads.tsx — CSV/XLSX upload with server-side preview + mapping.
 //
-// Michael (Retriever Essentials): "each department exports a CSV from its own
-// system and uploads it on a schedule."  This page is that flow:
+// Flow:
 //   1. pick your department
 //   2. drop the CSV/XLSX export (or download our template first)
-//   3. we read the first rows IN THE BROWSER and show a preview + column mapping
-//   4. click Upload
-//
-// For the stakeholder mockup the final "Upload" is simulated (nothing is sent to
-// the API yet).  SCRUM-33 wires it to POST /uploads with pandas validation.
-// Everything else — file reading, preview, mapping — is real and stays.
+//   3. we POST the file to /uploads/preview; the server parses it with pandas
+//      and returns the column names + the first 10 rows so we can render a
+//      mapping screen (real exports use names like "Visit Date" / "Poundage")
+//   4. click Upload — we POST the file again with the chosen mapping;
+//      the server validates each row and commits all-or-nothing.
 
 import { useMemo, useRef, useState } from "react";
-import { api, type Department, type UploadRow } from "../api";
+import { api, type Department } from "../api";
 import { Icon, PageHeader } from "../ui";
 
-// The standard columns every department maps its export onto (SCRUM-14).
-// "student_id" is hashed the moment it reaches the server and never stored raw.
+// Standard columns an uploader can map source columns onto (SCRUM-14/FR-6).
+// Only date / program / quantity are required. student_id is hashed on the
+// server and never stored raw.
 const TEMPLATE_COLUMNS = [
   { key: "date", label: "Date", required: true, hint: "YYYY-MM-DD" },
   { key: "program", label: "Program / service", required: true, hint: "e.g. Pantry visit, Farmers market, Event" },
   { key: "quantity", label: "Quantity", required: true, hint: "lbs, items, or attendee count" },
   { key: "unit", label: "Unit", required: false, hint: "lbs · items · visits · attendees" },
+  { key: "clients", label: "Clients served", required: false, hint: "optional headcount for this row" },
+  { key: "location", label: "Location", required: false, hint: "optional site/venue" },
   { key: "student_id", label: "Campus ID (optional)", required: false, hint: "hashed on upload, never stored" },
   { key: "population", label: "Population tag (optional)", required: false, hint: "veteran · grad · first-gen …" },
 ] as const;
 
 type Row = Record<string, string>;
-type Upload = { id: number; dept: string; file: string; rows: number; at: string; status: "Validated" | "Rejected" };
-
-/** Tiny CSV reader — enough for a preview.  Handles quoted commas; not a full parser. */
-function parseCsv(text: string): { headers: string[]; rows: Row[] } {
-  const lines = text.replace(/\r/g, "").split("\n").filter((l) => l.trim() !== "");
-  const split = (l: string) => {
-    const out: string[] = []; let cur = ""; let q = false;
-    for (const ch of l) {
-      if (ch === '"') q = !q;
-      else if (ch === "," && !q) { out.push(cur.trim()); cur = ""; }
-      else cur += ch;
-    }
-    out.push(cur.trim());
-    return out;
-  };
-  const headers = split(lines[0] ?? "");
-  // Backend hard-caps a single POST at 10,000 rows (uploads.MAX_ROWS); match
-  // that here so the preview reflects what will actually be sent. The UI
-  // still slices to 10 for the on-screen table (further down).
-  const rows = lines.slice(1, 10_001).map((l) => {
-    const cells = split(l); const r: Row = {};
-    headers.forEach((h, i) => { r[h] = cells[i] ?? ""; });
-    return r;
-  });
-  return { headers, rows };
-}
-
-/** Guess which template column an export column belongs to, from its name. */
-function guessMapping(header: string): string {
-  const h = header.toLowerCase();
-  if (/date|day|when/.test(h)) return "date";
-  if (/program|service|event|type/.test(h)) return "program";
-  if (/lbs|pound|weight|qty|quantity|count|attend|amount/.test(h)) return "quantity";
-  if (/unit/.test(h)) return "unit";
-  if (/campus|student|id\b|umbc/.test(h)) return "student_id";
-  if (/pop|veteran|cohort|group/.test(h)) return "population";
-  return "";
-}
+type HistoryEntry = { id: number; dept: string; file: string; rows: number; at: string; status: "Validated" | "Rejected" };
 
 export default function Uploads({ departments }: { departments: Department[] }) {
   const [deptId, setDeptId] = useState<string>("");
-  const [fileName, setFileName] = useState<string>("");
+  const [file, setFile] = useState<File | null>(null);
   const [headers, setHeaders] = useState<string[]>([]);
   const [rows, setRows] = useState<Row[]>([]);
-  const [mapping, setMapping] = useState<Record<string, string>>({});   // export column -> template key
+  const [totalRows, setTotalRows] = useState(0);
+  const [mapping, setMapping] = useState<Record<string, string>>({});
   const [dragOver, setDragOver] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [history, setHistory] = useState<Upload[]>([
-    // a couple of fake past uploads so the table isn't empty in the demo
+  const [history, setHistory] = useState<HistoryEntry[]>([
     { id: 2, dept: "Retriever Essentials", file: "pantrysoft_aug_2026.csv", rows: 1842, at: "Sep 2, 2026", status: "Validated" },
     { id: 1, dept: "Student Engagement", file: "myumbc_events_aug.xlsx", rows: 312, at: "Sep 1, 2026", status: "Validated" },
   ]);
+  const [previewing, setPreviewing] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // ---- read the dropped/picked file in the browser --------------------------
-  // The file picker's `accept` attribute enforces this list for click-to-browse,
-  // but drag-and-drop bypasses `accept`, so we re-check here. Non-matching files
-  // are rejected cleanly instead of silently sitting in the dropzone.
-  const SUPPORTED = /\.(csv|xlsx|xls)$/i;
-  const readFile = (file: File) => {
-    if (!SUPPORTED.test(file.name)) {
-      const ext = file.name.includes(".") ? file.name.split(".").pop() : "no extension";
-      setHeaders([]); setRows([]); setFileName("");
-      setToast(`"${file.name}" (.${ext}) isn't a supported file type. Use .csv, .xlsx, or .xls.`);
+  const resetPreview = () => {
+    setFile(null); setHeaders([]); setRows([]); setTotalRows(0); setMapping({});
+  };
+
+  // ---- hand the file to the server for parsing ---------------------------
+  const readFile = (picked: File) => {
+    if (!/\.(csv|xlsx)$/i.test(picked.name)) {
+      resetPreview();
+      setToast(`"${picked.name}" isn't a supported file type. Use .csv or .xlsx.`);
       return;
     }
-    setFileName(file.name);
-    if (!/\.csv$/i.test(file.name)) {
-      // XLSX parsing happens server-side with pandas (SCRUM-33); preview CSV only for now.
-      setHeaders([]); setRows([]);
-      setToast("Excel files are accepted; preview is CSV-only in this mockup.");
-      return;
-    }
-    file.text().then((text) => {
-      const { headers, rows } = parseCsv(text);
-      setHeaders(headers);
-      setRows(rows);
-      const m: Record<string, string> = {};
-      headers.forEach((h) => { m[h] = guessMapping(h); });
-      setMapping(m);
-      setToast(null);
-    });
+    setFile(picked);
+    setPreviewing(true);
+    setToast(null);
+    api.previewUpload(picked)
+      .then((preview) => {
+        setHeaders(preview.columns);
+        setRows(preview.rows);
+        setTotalRows(preview.row_count);
+        // Guess mapping from column names — server is the source of truth,
+        // this just saves the uploader a few clicks on common exports.
+        const m: Record<string, string> = {};
+        preview.columns.forEach((h) => { m[h] = guessMapping(h); });
+        setMapping(m);
+      })
+      .catch((e) => {
+        resetPreview();
+        setToast(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => setPreviewing(false));
   };
 
   // ---- validation summary shown above the Upload button -------------------
   const problems = useMemo(() => {
-    const mapped = new Set(Object.values(mapping));
-    const missing = TEMPLATE_COLUMNS.filter((c) => c.required && !mapped.has(c.key)).map((c) => c.label);
-    const badDates = rows.filter((r) => {
-      const col = Object.keys(mapping).find((k) => mapping[k] === "date");
-      return col && r[col] && isNaN(Date.parse(r[col]));
-    }).length;
-    return { missing, badDates };
-  }, [mapping, rows]);
+    const mapped: Record<string, number> = {};
+    Object.values(mapping).forEach((t) => { if (t) mapped[t] = (mapped[t] ?? 0) + 1; });
+    const missing = TEMPLATE_COLUMNS
+      .filter((c) => c.required && !mapped[c.key])
+      .map((c) => c.label);
+    const duplicates = Object.entries(mapped)
+      .filter(([, n]) => n > 1)
+      .map(([k]) => TEMPLATE_COLUMNS.find((c) => c.key === k)?.label ?? k);
+    return { missing, duplicates };
+  }, [mapping]);
 
-  const [uploading, setUploading] = useState(false);
-  const canUpload = !uploading && deptId !== "" && rows.length > 0 && problems.missing.length === 0 && problems.badDates === 0;
+  const canUpload =
+    !uploading && !previewing && deptId !== "" && file !== null && totalRows > 0
+    && problems.missing.length === 0 && problems.duplicates.length === 0;
 
-  // SCRUM-33: real API call. Applies the user's column mapping client-side,
-  // sends the resulting rows to the server, which hashes student IDs,
-  // auto-creates missing programs within the department, and inserts rows
-  // tagged source="upload" so they can be distinguished from the seed.
   const doUpload = async () => {
     const dept = departments.find((d) => String(d.id) === deptId);
-    if (!dept) return;
-    const col = (key: string) => Object.keys(mapping).find((k) => mapping[k] === key);
-    const dateCol = col("date");
-    const programCol = col("program");
-    const quantityCol = col("quantity");
-    const unitCol = col("unit");
-    const studentCol = col("student_id");
-    const popCol = col("population");
-    const uploadRows: UploadRow[] = rows.map((r) => ({
-      date: dateCol ? r[dateCol] : "",
-      program: programCol ? r[programCol] : "",
-      quantity: quantityCol ? parseFloat(r[quantityCol] || "0") : 0,
-      unit: unitCol && r[unitCol] ? r[unitCol] : undefined,
-      student_id: studentCol && r[studentCol] ? r[studentCol] : undefined,
-      population: popCol && r[popCol] ? r[popCol] : undefined,
-    }));
+    if (!dept || !file) return;
     setUploading(true);
     try {
-      const result = await api.upload(dept.id, uploadRows);
+      const result = await api.upload(file, dept.id, mapping);
       const extra = result.programs_created.length
         ? ` (created ${result.programs_created.length} new program${result.programs_created.length === 1 ? "" : "s"})`
         : "";
-      setHistory((h) => [{ id: h.length + 1, dept: dept.name, file: fileName, rows: result.inserted, at: "Just now", status: "Validated" }, ...h]);
+      setHistory((h) => [{ id: h.length + 1, dept: dept.name, file: file.name, rows: result.inserted, at: "Just now", status: "Validated" }, ...h]);
       setToast(`${result.inserted.toLocaleString()} rows saved to ${dept.name}${extra}.`);
-      setHeaders([]); setRows([]); setFileName("");
+      resetPreview();
     } catch (err) {
-      setHistory((h) => [{ id: h.length + 1, dept: dept.name, file: fileName, rows: rows.length, at: "Just now", status: "Rejected" }, ...h]);
+      setHistory((h) => [{ id: h.length + 1, dept: dept.name, file: file.name, rows: totalRows, at: "Just now", status: "Rejected" }, ...h]);
       setToast(err instanceof Error ? err.message : "Upload failed. Please try again.");
     } finally {
       setUploading(false);
@@ -166,7 +118,7 @@ export default function Uploads({ departments }: { departments: Department[] }) 
 
   // ---- download a blank template CSV ---------------------------------------
   const downloadTemplate = () => {
-    const csv = TEMPLATE_COLUMNS.map((c) => c.key).join(",") + "\n2026-09-01,Pantry visit,6.5,lbs,,\n";
+    const csv = TEMPLATE_COLUMNS.map((c) => c.key).join(",") + "\n2026-09-01,Pantry visit,6.5,lbs,,,,\n";
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     const a = document.createElement("a"); a.href = url; a.download = "bnid_upload_template.csv"; a.click();
     URL.revokeObjectURL(url);
@@ -199,9 +151,9 @@ export default function Uploads({ departments }: { departments: Department[] }) 
 
         {/* ---------- step 2: file ---------- */}
         <div className="panel">
-          <div className="panel-head"><div><h2 className="panel-title">2 · File</h2><p className="panel-sub">CSV or Excel export.</p></div></div>
+          <div className="panel-head"><div><h2 className="panel-title">2 · File</h2><p className="panel-sub">CSV or Excel export, up to 10 MB.</p></div></div>
           <div
-            className={"dropzone" + (dragOver ? " is-over" : "") + (fileName ? " has-file" : "")}
+            className={"dropzone" + (dragOver ? " is-over" : "") + (file ? " has-file" : "")}
             onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
             onDrop={(e) => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files[0]; if (f) readFile(f); }}
@@ -209,9 +161,12 @@ export default function Uploads({ departments }: { departments: Department[] }) 
             role="button" tabIndex={0}
           >
             <Icon.Upload />
-            {fileName ? <><strong>{fileName}</strong><span>{rows.length ? `${rows.length} rows read` : "ready"}</span></>
-                      : <><strong>Drop file here</strong><span>or click to browse · .csv .xlsx</span></>}
-            <input ref={inputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f); }} />
+            {file ? (
+              <><strong>{file.name}</strong><span>{previewing ? "reading…" : totalRows ? `${totalRows.toLocaleString()} rows read` : "ready"}</span></>
+            ) : (
+              <><strong>Drop file here</strong><span>or click to browse · .csv .xlsx</span></>
+            )}
+            <input ref={inputRef} type="file" accept=".csv,.xlsx" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f); }} />
           </div>
         </div>
       </section>
@@ -235,22 +190,22 @@ export default function Uploads({ departments }: { departments: Department[] }) 
             ))}
           </div>
 
-          <h3 className="panel-title" style={{ marginTop: 22 }}>Preview <span className="unit">first {Math.min(rows.length, 10)} of {rows.length} rows</span></h3>
+          <h3 className="panel-title" style={{ marginTop: 22 }}>Preview <span className="unit">first {rows.length} of {totalRows.toLocaleString()} rows</span></h3>
           <div className="table-scroll">
             <table className="data-table">
               <thead><tr>{headers.map((h) => <th key={h}>{h}{mapping[h] && <span className="unit"> → {mapping[h]}</span>}</th>)}</tr></thead>
-              <tbody>{rows.slice(0, 10).map((r, i) => <tr key={i}>{headers.map((h) => <td key={h}>{r[h]}</td>)}</tr>)}</tbody>
+              <tbody>{rows.map((r, i) => <tr key={i}>{headers.map((h) => <td key={h}>{r[h] ?? ""}</td>)}</tr>)}</tbody>
             </table>
           </div>
 
           <div className="upload-footer">
             <div className="upload-checks">
               {problems.missing.length > 0 && <span className="check bad"><Icon.Alert /> Missing required: {problems.missing.join(", ")}</span>}
-              {problems.badDates > 0 && <span className="check bad"><Icon.Alert /> {problems.badDates} rows have an unreadable date</span>}
-              {canUpload && <span className="check ok"><Icon.Check /> {rows.length} rows ready · nothing commits unless every row passes</span>}
+              {problems.duplicates.length > 0 && <span className="check bad"><Icon.Alert /> Two columns mapped to: {problems.duplicates.join(", ")}</span>}
+              {canUpload && <span className="check ok"><Icon.Check /> {totalRows.toLocaleString()} rows ready · nothing commits unless every row passes</span>}
               {deptId === "" && <span className="check bad"><Icon.Alert /> Pick a department first</span>}
             </div>
-            <button type="button" className="btn-primary" disabled={!canUpload} onClick={doUpload}>{uploading ? "Uploading…" : `Upload ${rows.length ? `${rows.length} rows` : ""}`}</button>
+            <button type="button" className="btn-primary" disabled={!canUpload} onClick={doUpload}>{uploading ? "Uploading…" : `Upload ${totalRows ? `${totalRows.toLocaleString()} rows` : ""}`}</button>
           </div>
         </section>
       )}
@@ -272,4 +227,18 @@ export default function Uploads({ departments }: { departments: Department[] }) 
       </section>
     </>
   );
+}
+
+/** Guess which template column an export column belongs to, from its name. */
+function guessMapping(header: string): string {
+  const h = header.toLowerCase();
+  if (/date|day|when/.test(h)) return "date";
+  if (/program|service|event|type/.test(h)) return "program";
+  if (/lbs|pound|weight|qty|quantity|count|attend|amount/.test(h)) return "quantity";
+  if (/unit/.test(h)) return "unit";
+  if (/client|headcount/.test(h)) return "clients";
+  if (/location|site|venue/.test(h)) return "location";
+  if (/campus|student|id\b|umbc/.test(h)) return "student_id";
+  if (/pop|veteran|cohort|group/.test(h)) return "population";
+  return "";
 }

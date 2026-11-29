@@ -1,33 +1,51 @@
-"""SCRUM-33: real uploads. Append-with-source-tag strategy.
+"""SCRUM-33: CSV/XLSX file uploads with server-side pandas validation.
 
-Rows arrive as JSON (already parsed + column-mapped by the browser), get
-validated with Pydantic, student IDs are hashed server-side with the project
-secret (never stored raw), new programs are auto-created inside the department,
-and interactions land with source="upload" so they can be filtered or rolled
-back separately from the seed.
+Flow: the browser POSTs a multipart file to /uploads/preview, gets column
+names + the first 10 rows back, and uses that to render the mapping UI
+(stakeholders' exports use names like "Visit Date" / "Poundage"). The real
+POST /uploads submits the file again together with department_id and a
+JSON mapping (source column -> standard key). The server renames columns,
+validates required ones, loops rows to build a per-row error list, and
+only commits if every row passes (all-or-nothing, one transaction).
 
-Transactional: if any row fails validation, nothing commits.
+Student IDs are hashed server-side with the project secret and never stored
+raw. Each accepted upload records a fingerprint so an identical re-upload
+for the same department + date range is rejected. Accepted and rejected
+uploads both land in AuditLog.
 """
-from datetime import date
-from typing import List, Optional
+import hashlib
+import io
+import json
+from datetime import date, datetime
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+import pandas as pd
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .auth import current_user, require_browser_header
+from .auth import User, current_user, require_browser_header
 from .database import get_db
-from .models import Department, Interaction, Program, hash_student_id
+from .models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
 
-# Hard cap on rows per request. Protects memory and keeps a single upload
-# from monopolising the database. Raise if a legit department needs more.
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 10_000
+MAX_ERRORS_RETURNED = 200
+ALLOWED_EXT = (".csv", ".xlsx")
+REQUIRED_COLUMNS = ("date", "program", "quantity")
+# Target keys the frontend mapping screen offers. Only date/program/quantity
+# are required; the rest are accepted so PantrySoft/myUMBC extras don't block
+# an upload. "clients" and "location" are accepted but not persisted yet.
+VALID_TARGETS = {"date", "program", "quantity", "unit", "student_id", "population", "clients", "location"}
 
 router = APIRouter(prefix="/uploads", tags=["Uploads"])
 
 
-class UploadRow(BaseModel):
+class _Row(BaseModel):
+    """Per-row validation. Pydantic coerces the cell strings pandas gives us
+    into typed values and raises if a cell is non-parseable or out of range."""
+
     date: date
     program: str = Field(min_length=1, max_length=120)
     quantity: float = Field(ge=0)
@@ -36,36 +54,171 @@ class UploadRow(BaseModel):
     population: Optional[str] = Field(default=None, max_length=50)
 
 
-class UploadRequest(BaseModel):
-    department_id: int = Field(ge=1)
-    rows: List[UploadRow] = Field(min_length=1, max_length=MAX_ROWS)
+def _read_dataframe(file: UploadFile) -> pd.DataFrame:
+    """Load a bounded, in-memory DataFrame from an uploaded file. Never writes
+    the raw file to disk (FastAPI's SpooledTemporaryFile is scope-local and
+    discarded when the request ends)."""
+    name = (file.filename or "").lower()
+    ext = next((e for e in ALLOWED_EXT if name.endswith(e)), None)
+    if not ext:
+        if name.endswith(".xls"):
+            # Legacy Excel 97-2003 needs xlrd which we don't ship. Tell the
+            # uploader to re-save as .xlsx rather than fail with a cryptic error.
+            raise HTTPException(415, "Legacy .xls files are not supported — re-save as .xlsx and try again.")
+        raise HTTPException(415, "Use a .csv or .xlsx file.")
+
+    # Read bytes with a hard cap. Reading MAX+1 lets us detect overflow.
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File is larger than 10 MB.")
+    if not data:
+        raise HTTPException(422, "The file is empty.")
+
+    try:
+        if ext == ".csv":
+            df = pd.read_csv(io.BytesIO(data))
+        else:
+            df = pd.read_excel(io.BytesIO(data), engine="openpyxl")
+    except Exception as exc:
+        raise HTTPException(422, f"Could not parse file: {exc}")
+
+    # Strip whitespace from header labels so "Visit Date " maps cleanly.
+    df.columns = [str(c).strip() for c in df.columns]
+    # Fully blank rows often trail a CSV; ignore them.
+    df = df.dropna(how="all").reset_index(drop=True)
+
+    if len(df) == 0:
+        raise HTTPException(422, "The file has no data rows.")
+    if len(df) > MAX_ROWS:
+        raise HTTPException(422, f"Too many rows — {len(df):,} rows exceeds the {MAX_ROWS:,} per-upload limit.")
+    return df
 
 
-class UploadResult(BaseModel):
-    inserted: int
-    programs_created: List[str]
+def _cell(value: Any) -> Any:
+    """Turn pandas NaN / NaT into None so Pydantic sees a missing optional
+    field. Leave real values alone."""
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return value
 
 
-@router.post("", dependencies=[Depends(require_browser_header), Depends(current_user)], response_model=UploadResult)
-def create_upload(body: UploadRequest, db: Session = Depends(get_db)) -> UploadResult:
-    dept = db.get(Department, body.department_id)
+def _audit(db: Session, user: User | None, action: str, detail: str) -> None:
+    db.add(AuditLog(user_id=user.id if user else None, action=action, detail=detail[:1000]))
+
+
+@router.post("/preview", dependencies=[Depends(require_browser_header), Depends(current_user)])
+def preview(file: UploadFile = File(...)) -> dict:
+    """Parse a file in memory and return the column names + the first 10 rows
+    so the frontend can render its mapping screen. Nothing is written to the DB."""
+    df = _read_dataframe(file)
+    sample = df.head(10).fillna("").astype(str).to_dict(orient="records")
+    return {
+        "columns": list(df.columns),
+        "rows": sample,
+        "row_count": len(df),
+        "file_name": file.filename or "",
+    }
+
+
+@router.post("", dependencies=[Depends(require_browser_header)])
+def create_upload(
+    department_id: int = Form(..., ge=1),
+    mapping: str = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Accept a mapped file, validate every row, and commit all-or-nothing."""
+    dept = db.get(Department, department_id)
     if not dept:
         raise HTTPException(422, "Unknown department.")
 
-    # First pass: unique program names in this upload with the unit the user
-    # declared for them (first occurrence wins; departments don't normally
-    # change units mid-file).
-    declared_units: dict[str, str] = {}
-    for row in body.rows:
-        name = row.program.strip()
-        if name and name not in declared_units:
-            declared_units[name] = (row.unit or "visits").strip() or "visits"
+    try:
+        mapping_dict = json.loads(mapping)
+        if not isinstance(mapping_dict, dict):
+            raise ValueError("mapping must be an object")
+    except (ValueError, json.JSONDecodeError):
+        raise HTTPException(422, "mapping must be a JSON object of {source_column: target_key}.")
 
-    # Find existing or create new Program per department. Scope is department,
-    # so "Pantry visit" under Retriever Essentials and "Pantry visit" under
-    # Veteran Student Services are two separate programs.
+    df = _read_dataframe(file)
+
+    # Rename source columns to the standard target keys. Unknown targets
+    # (anything outside VALID_TARGETS) and empty mappings are dropped so a
+    # stray source column can't clobber a required one.
+    rename = {src: tgt for src, tgt in mapping_dict.items() if tgt in VALID_TARGETS and src in df.columns}
+    df = df.rename(columns=rename)
+    # Drop any columns that aren't one of our standard targets after renaming.
+    df = df[[c for c in df.columns if c in VALID_TARGETS]]
+
+    missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
+    if missing:
+        _audit(db, user, "upload_rejected", f"{file.filename}: missing columns {missing}")
+        db.commit()
+        raise HTTPException(422, f"Missing required column(s): {', '.join(missing)}.")
+
+    errors: list[dict] = []
+    validated: list[_Row] = []
+    for i, record in enumerate(df.to_dict(orient="records"), start=1):
+        payload = {k: _cell(v) for k, v in record.items()}
+        try:
+            validated.append(_Row.model_validate(payload))
+        except ValidationError as exc:
+            for err in exc.errors():
+                field = ".".join(str(p) for p in err.get("loc", []))
+                errors.append({"row": i, "field": field, "error": err.get("msg", "invalid value")})
+                if len(errors) >= MAX_ERRORS_RETURNED:
+                    break
+        if len(errors) >= MAX_ERRORS_RETURNED:
+            break
+
+    if errors:
+        _audit(db, user, "upload_rejected", f"{file.filename}: {len(errors)} row errors")
+        db.commit()
+        raise HTTPException(422, {"message": "Some rows did not validate.", "errors": errors})
+
+    # Fingerprint from the canonical form so re-uploads of the same file for
+    # the same department + range are refused. Student IDs are hashed first
+    # so the fingerprint never includes raw campus IDs.
+    student_hashes = [
+        hash_student_id(r.student_id.strip()) if r.student_id and r.student_id.strip() else ""
+        for r in validated
+    ]
+    canonical_lines = sorted(
+        f"{r.date.isoformat()}|{r.program.strip()}|{r.quantity}|{sh}"
+        for r, sh in zip(validated, student_hashes)
+    )
+    fingerprint = hashlib.sha256("\n".join(canonical_lines).encode()).hexdigest()
+    start_dt = min(r.date for r in validated)
+    end_dt = max(r.date for r in validated)
+
+    duplicate = db.scalar(
+        select(Upload).where(
+            Upload.department_id == dept.id,
+            Upload.fingerprint == fingerprint,
+            Upload.start_date == start_dt,
+            Upload.end_date == end_dt,
+            Upload.status == "accepted",
+        )
+    )
+    if duplicate:
+        _audit(db, user, "upload_rejected", f"{file.filename}: duplicate of upload {duplicate.id}")
+        db.commit()
+        raise HTTPException(409, "This file duplicates an earlier upload for the same department and date range.")
+
+    # Auto-create missing programs within the department (first-occurrence unit wins).
+    declared_units: dict[str, str] = {}
+    for r in validated:
+        name = r.program.strip()
+        if name not in declared_units:
+            declared_units[name] = (r.unit or "visits").strip() or "visits"
+
     program_ids: dict[str, int] = {}
-    programs_created: List[str] = []
+    programs_created: list[str] = []
     for name, unit in declared_units.items():
         existing = db.scalar(
             select(Program).where(Program.department_id == dept.id, Program.name == name)
@@ -75,27 +228,31 @@ def create_upload(body: UploadRequest, db: Session = Depends(get_db)) -> UploadR
         else:
             new_program = Program(department_id=dept.id, name=name, unit=unit)
             db.add(new_program)
-            db.flush()  # populate .id without committing
+            db.flush()
             program_ids[name] = new_program.id
             programs_created.append(name)
 
-    # Second pass: insert interactions. Student IDs are hashed here so raw
-    # campus IDs never persist (NFR-2 / FERPA).
-    for row in body.rows:
-        name = row.program.strip()
-        student_hash = (
-            hash_student_id(row.student_id.strip())
-            if row.student_id and row.student_id.strip()
-            else None
-        )
+    for r, sh in zip(validated, student_hashes):
         db.add(Interaction(
             department_id=dept.id,
-            program_id=program_ids[name],
-            occurred_on=row.date,
-            quantity=row.quantity,
-            student_hash=student_hash,
+            program_id=program_ids[r.program.strip()],
+            occurred_on=r.date,
+            quantity=r.quantity,
+            student_hash=sh or None,
             source="upload",
         ))
 
+    db.add(Upload(
+        department_id=dept.id,
+        uploader_id=user.id,
+        file_name=file.filename or "unnamed",
+        row_count=len(validated),
+        status="accepted",
+        start_date=start_dt,
+        end_date=end_dt,
+        fingerprint=fingerprint,
+    ))
+    _audit(db, user, "upload", f"{file.filename}: {len(validated)} rows -> {dept.name}")
     db.commit()
-    return UploadResult(inserted=len(body.rows), programs_created=programs_created)
+
+    return {"inserted": len(validated), "programs_created": programs_created, "errors": []}

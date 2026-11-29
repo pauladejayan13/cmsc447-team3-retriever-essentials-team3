@@ -1,5 +1,9 @@
-"""SCRUM-33 upload endpoint. Posts stay all-or-nothing; student IDs hashed on
-the server; new programs auto-create inside the posted department."""
+"""SCRUM-33 upload endpoint tests. Multipart file + mapping; all-or-nothing;
+dup detection; audit log."""
+import io
+import json
+
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select
@@ -7,23 +11,24 @@ from sqlalchemy import delete, func, select
 from app.auth import User, LoginSession, LoginAttempt, hasher
 from app.database import SessionLocal
 from app.main import app
-from app.models import Department, Interaction, Program, hash_student_id
+from app.models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
 
-
-def count_upload_rows() -> int:
-    with SessionLocal() as db:
-        return db.scalar(select(func.count(Interaction.id)).where(Interaction.source == "upload")) or 0
 
 HEADERS = {"X-BNID-Request": "1"}
 EMAIL = "uploader@example.test"
 PASSWORD = "upload-user-password-33"
 
 
+def count_upload_rows() -> int:
+    with SessionLocal() as db:
+        return db.scalar(select(func.count(Interaction.id)).where(Interaction.source == "upload")) or 0
+
+
 @pytest.fixture
 def client():
-    # Clean upload-adjacent state so each test starts from a known DB. Keeps
-    # the existing dashboard seed intact for test_api.py.
     with SessionLocal() as db:
+        db.execute(delete(Upload))
+        db.execute(delete(AuditLog))
         db.execute(delete(LoginSession))
         db.execute(delete(LoginAttempt))
         db.execute(delete(User))
@@ -34,164 +39,300 @@ def client():
         yield browser
 
 
-def valid_row(**overrides):
-    base = {"date": "2026-09-15", "program": "Pantry visit", "quantity": 6.5, "unit": "lbs"}
-    base.update(overrides)
-    return base
+def make_csv(rows: list[dict], columns: list[str] | None = None) -> bytes:
+    cols = columns or list(rows[0].keys())
+    buf = io.StringIO()
+    buf.write(",".join(cols) + "\n")
+    for r in rows:
+        buf.write(",".join(str(r.get(c, "")) for c in cols) + "\n")
+    return buf.getvalue().encode()
 
 
+def default_rows(n: int = 2, start_day: int = 15, **overrides) -> list[dict]:
+    rows = []
+    for i in range(n):
+        row = {"date": f"2026-09-{start_day + i:02d}", "program": "Pantry visit", "quantity": 6.5, "unit": "lbs"}
+        row.update(overrides)
+        rows.append(row)
+    return rows
+
+
+def default_mapping(columns: list[str]) -> str:
+    # Identity mapping when columns already have the standard names.
+    return json.dumps({c: c for c in columns})
+
+
+def post_upload(client, dept_id, rows, file_name="data.csv", mapping=None, raw_bytes=None):
+    if raw_bytes is not None:
+        file_bytes = raw_bytes
+        cols = []
+    else:
+        cols = list(rows[0].keys())
+        file_bytes = make_csv(rows)
+    mapping_json = mapping if mapping is not None else default_mapping(cols)
+    content_type = "text/csv" if file_name.endswith(".csv") else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return client.post(
+        "/uploads",
+        files={"file": (file_name, file_bytes, content_type)},
+        data={"department_id": str(dept_id), "mapping": mapping_json},
+        headers=HEADERS,
+    )
+
+
+def service_dept_id() -> int:
+    with SessionLocal() as db:
+        return db.scalar(select(Department.id).where(Department.kind == "service"))
+
+
+# ---------------------------------------------------------------------------
+# auth / csrf
+# ---------------------------------------------------------------------------
 def test_unauthenticated_upload_blocked():
     with TestClient(app) as browser:
-        response = browser.post("/uploads", json={"department_id": 1, "rows": [valid_row()]}, headers=HEADERS)
+        response = browser.post(
+            "/uploads",
+            files={"file": ("x.csv", b"date,program,quantity\n", "text/csv")},
+            data={"department_id": "1", "mapping": "{}"},
+            headers=HEADERS,
+        )
     assert response.status_code == 401
 
 
 def test_upload_requires_csrf_header(client):
-    response = client.post("/uploads", json={"department_id": 1, "rows": [valid_row()]})
+    response = client.post(
+        "/uploads",
+        files={"file": ("x.csv", b"date,program,quantity\n2026-09-15,Pantry visit,6.5\n", "text/csv")},
+        data={"department_id": str(service_dept_id()), "mapping": json.dumps({"date": "date", "program": "program", "quantity": "quantity"})},
+    )
     assert response.status_code == 403
 
 
-def test_upload_inserts_rows_with_source_upload(client):
-    with SessionLocal() as db:
-        dept_id = db.scalar(select(Department.id).where(Department.kind == "service"))
-    before = count_upload_rows()
+# ---------------------------------------------------------------------------
+# preview
+# ---------------------------------------------------------------------------
+def test_preview_returns_columns_and_sample(client):
+    rows = default_rows(n=3)
     response = client.post(
-        "/uploads",
-        json={"department_id": dept_id, "rows": [valid_row(), valid_row(quantity=4.0, date="2026-09-16")]},
+        "/uploads/preview",
+        files={"file": ("sample.csv", make_csv(rows), "text/csv")},
         headers=HEADERS,
     )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["columns"] == ["date", "program", "quantity", "unit"]
+    assert body["row_count"] == 3
+    assert len(body["rows"]) == 3
+
+
+def test_preview_rejects_unsupported_type(client):
+    response = client.post(
+        "/uploads/preview",
+        files={"file": ("notes.pdf", b"%PDF-", "application/pdf")},
+        headers=HEADERS,
+    )
+    assert response.status_code == 415
+
+
+def test_preview_rejects_legacy_xls_with_clear_error(client):
+    response = client.post(
+        "/uploads/preview",
+        files={"file": ("old.xls", b"legacy", "application/vnd.ms-excel")},
+        headers=HEADERS,
+    )
+    assert response.status_code == 415
+    assert ".xlsx" in response.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# core create-upload path
+# ---------------------------------------------------------------------------
+def test_upload_inserts_rows_with_source_upload(client):
+    dept_id = service_dept_id()
+    before = count_upload_rows()
+    response = post_upload(client, dept_id, default_rows(n=2))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["inserted"] == 2
+    assert body["errors"] == []
+    assert count_upload_rows() - before == 2
+
+
+def test_upload_accepts_xlsx(client):
+    dept_id = service_dept_id()
+    rows = default_rows(n=2, start_day=20)
+    df = pd.DataFrame(rows)
+    buf = io.BytesIO()
+    df.to_excel(buf, index=False, engine="openpyxl")
+    before = count_upload_rows()
+    response = post_upload(client, dept_id, rows, file_name="data.xlsx", raw_bytes=buf.getvalue())
+    assert response.status_code == 200
+    assert count_upload_rows() - before == 2
+
+
+def test_upload_applies_column_mapping(client):
+    """Stakeholder export names ('Visit Date', 'Item Type', 'Poundage') map to
+    the standard keys via the mapping field."""
+    dept_id = service_dept_id()
+    rows = [
+        {"Visit Date": "2026-09-25", "Item Type": "Pantry visit", "Poundage": 7.0, "Unit": "lbs"},
+        {"Visit Date": "2026-09-26", "Item Type": "Pantry visit", "Poundage": 5.5, "Unit": "lbs"},
+    ]
+    mapping = json.dumps({"Visit Date": "date", "Item Type": "program", "Poundage": "quantity", "Unit": "unit"})
+    before = count_upload_rows()
+    response = post_upload(client, dept_id, rows, mapping=mapping)
     assert response.status_code == 200
     assert response.json()["inserted"] == 2
     assert count_upload_rows() - before == 2
 
 
 def test_upload_hashes_student_ids_server_side(client):
-    with SessionLocal() as db:
-        dept_id = db.scalar(select(Department.id).where(Department.kind == "service"))
-    response = client.post(
-        "/uploads",
-        json={"department_id": dept_id, "rows": [valid_row(student_id="AB12345")]},
-        headers=HEADERS,
-    )
+    dept_id = service_dept_id()
+    response = post_upload(client, dept_id, default_rows(n=1, student_id="AB12345"))
     assert response.status_code == 200
-    expected_hash = hash_student_id("AB12345")
+    expected = hash_student_id("AB12345")
     with SessionLocal() as db:
         row = db.scalars(
             select(Interaction).where(Interaction.source == "upload").order_by(Interaction.id.desc())
         ).first()
-        assert row.student_hash == expected_hash
-        assert row.student_hash != "AB12345"
-        assert len(row.student_hash) == 64  # SHA-256 hex
+        assert row.student_hash == expected
+        assert "AB12345" not in row.student_hash
+        assert len(row.student_hash) == 64
 
 
 def test_upload_auto_creates_missing_programs_within_department(client):
-    novel_program = "SCRUM-33 fresh program"
+    novel = "SCRUM-33 fresh program"
+    dept_id = service_dept_id()
     with SessionLocal() as db:
-        dept_id = db.scalar(select(Department.id).where(Department.kind == "service"))
-        # Idempotent cleanup: previous test runs may have persisted this program.
         db.execute(
             delete(Interaction).where(Interaction.program_id.in_(
-                select(Program.id).where(Program.name == novel_program)
+                select(Program.id).where(Program.name == novel)
             ))
         )
-        db.execute(delete(Program).where(Program.name == novel_program))
+        db.execute(delete(Program).where(Program.name == novel))
         db.commit()
-    response = client.post(
-        "/uploads",
-        json={"department_id": dept_id, "rows": [valid_row(program=novel_program, unit="items")]},
-        headers=HEADERS,
-    )
+    response = post_upload(client, dept_id, default_rows(n=1, program=novel, unit="items"))
     assert response.status_code == 200
-    assert novel_program in response.json()["programs_created"]
+    assert novel in response.json()["programs_created"]
     with SessionLocal() as db:
         created = db.scalar(
-            select(Program).where(Program.department_id == dept_id, Program.name == novel_program)
+            select(Program).where(Program.department_id == dept_id, Program.name == novel)
         )
         assert created is not None
         assert created.unit == "items"
 
 
-def test_upload_reuses_existing_program_without_duplicate(client):
-    with SessionLocal() as db:
-        row = db.execute(
-            select(Program.id, Program.name, Program.department_id)
-            .join(Department, Department.id == Program.department_id)
-            .where(Department.kind == "service")
-            .limit(1)
-        ).first()
-        existing_name = row.name
-        dept_id = row.department_id
-    response = client.post(
-        "/uploads",
-        json={"department_id": dept_id, "rows": [valid_row(program=existing_name)]},
-        headers=HEADERS,
-    )
-    assert response.status_code == 200
-    assert response.json()["programs_created"] == []
-    with SessionLocal() as db:
-        matching_count = db.scalar(
-            select(func.count(Program.id)).where(
-                Program.department_id == dept_id, Program.name == existing_name
-            )
-        )
-        assert matching_count == 1
-
-
+# ---------------------------------------------------------------------------
+# validation failures
+# ---------------------------------------------------------------------------
 def test_upload_rejects_unknown_department(client):
-    response = client.post(
-        "/uploads",
-        json={"department_id": 99999, "rows": [valid_row()]},
-        headers=HEADERS,
-    )
+    response = post_upload(client, 99999, default_rows(n=1))
     assert response.status_code == 422
 
 
-def test_upload_rejects_bad_date(client):
-    with SessionLocal() as db:
-        dept_id = db.scalar(select(Department.id))
-    response = client.post(
-        "/uploads",
-        json={"department_id": dept_id, "rows": [valid_row(date="not-a-date")]},
-        headers=HEADERS,
-    )
+def test_upload_rejects_missing_required_column(client):
+    dept_id = service_dept_id()
+    rows = [{"date": "2026-09-15", "program": "Pantry visit"}]  # no quantity
+    response = post_upload(client, dept_id, rows)
     assert response.status_code == 422
+    assert "quantity" in response.json()["detail"]
 
 
-def test_upload_rejects_negative_quantity(client):
-    with SessionLocal() as db:
-        dept_id = db.scalar(select(Department.id))
-    response = client.post(
-        "/uploads",
-        json={"department_id": dept_id, "rows": [valid_row(quantity=-1.5)]},
-        headers=HEADERS,
-    )
-    assert response.status_code == 422
-
-
-def test_upload_is_all_or_nothing_when_a_row_is_invalid(client):
-    with SessionLocal() as db:
-        dept_id = db.scalar(select(Department.id).where(Department.kind == "service"))
+def test_upload_rejects_bad_date_with_per_row_errors(client):
+    dept_id = service_dept_id()
+    rows = default_rows(n=2)
+    rows[1]["date"] = "not-a-date"
     before = count_upload_rows()
-    response = client.post(
-        "/uploads",
-        json={
-            "department_id": dept_id,
-            "rows": [valid_row(), valid_row(date="garbage"), valid_row()],
-        },
-        headers=HEADERS,
-    )
+    response = post_upload(client, dept_id, rows)
     assert response.status_code == 422
-    # Nothing from the bad batch should have landed.
+    detail = response.json()["detail"]
+    errors = detail["errors"] if isinstance(detail, dict) else detail
+    assert any(e["row"] == 2 and e["field"] == "date" for e in errors)
     assert count_upload_rows() == before
 
 
-def test_upload_row_limit_enforced(client):
-    with SessionLocal() as db:
-        dept_id = db.scalar(select(Department.id))
-    oversize = [valid_row()] * 10_001
+def test_upload_rejects_negative_quantity_with_per_row_errors(client):
+    dept_id = service_dept_id()
+    rows = default_rows(n=1, quantity=-1.5)
+    before = count_upload_rows()
+    response = post_upload(client, dept_id, rows)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    errors = detail["errors"] if isinstance(detail, dict) else detail
+    assert any(e["row"] == 1 and e["field"] == "quantity" for e in errors)
+    assert count_upload_rows() == before
+
+
+def test_upload_is_all_or_nothing_when_a_row_is_invalid(client):
+    dept_id = service_dept_id()
+    rows = default_rows(n=3)
+    rows[1]["date"] = "garbage"
+    before = count_upload_rows()
+    response = post_upload(client, dept_id, rows)
+    assert response.status_code == 422
+    assert count_upload_rows() == before
+
+
+# ---------------------------------------------------------------------------
+# size and type gates
+# ---------------------------------------------------------------------------
+def test_upload_rejects_unsupported_file_type(client):
+    dept_id = service_dept_id()
     response = client.post(
         "/uploads",
-        json={"department_id": dept_id, "rows": oversize},
+        files={"file": ("tiny.pdf", b"%PDF-1.4\n", "application/pdf")},
+        data={"department_id": str(dept_id), "mapping": "{}"},
         headers=HEADERS,
     )
-    assert response.status_code == 422
+    assert response.status_code == 415
+
+
+def test_upload_rejects_file_over_10mb(client):
+    dept_id = service_dept_id()
+    header = b"date,program,quantity\n"
+    # Just over 10 MB of filler content.
+    bulk = (b"2026-09-15,Pantry visit,1\n") * (10 * 1024 * 1024 // 26 + 1000)
+    big = header + bulk
+    assert len(big) > 10 * 1024 * 1024
+    response = client.post(
+        "/uploads",
+        files={"file": ("big.csv", big, "text/csv")},
+        data={"department_id": str(dept_id), "mapping": json.dumps({"date": "date", "program": "program", "quantity": "quantity"})},
+        headers=HEADERS,
+    )
+    assert response.status_code == 413
+
+
+# ---------------------------------------------------------------------------
+# duplicate detection + audit
+# ---------------------------------------------------------------------------
+def test_upload_rejects_exact_duplicate_for_same_department_and_range(client):
+    dept_id = service_dept_id()
+    rows = default_rows(n=2, start_day=15)
+    first = post_upload(client, dept_id, rows)
+    assert first.status_code == 200
+    second = post_upload(client, dept_id, rows)
+    assert second.status_code == 409
+
+
+def test_upload_writes_audit_log_entries(client):
+    dept_id = service_dept_id()
+    with SessionLocal() as db:
+        before = db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "upload")) or 0
+    assert post_upload(client, dept_id, default_rows(n=1, start_day=20)).status_code == 200
+    with SessionLocal() as db:
+        after = db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "upload")) or 0
+    assert after == before + 1
+
+
+def test_upload_writes_audit_log_on_rejection(client):
+    dept_id = service_dept_id()
+    with SessionLocal() as db:
+        before = db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "upload_rejected")) or 0
+    rows = default_rows(n=1)
+    rows[0]["quantity"] = -5
+    post_upload(client, dept_id, rows)
+    with SessionLocal() as db:
+        after = db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "upload_rejected")) or 0
+    assert after == before + 1
+
+

@@ -81,6 +81,37 @@ class Interaction(Base):
     program: Mapped[Program] = relationship(back_populates="interactions")
 
 
+class Upload(Base):
+    """One recorded CSV/XLSX upload, for history + duplicate detection (SCRUM-33/34)."""
+
+    __tablename__ = "uploads"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    uploader_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)        # "accepted" | "rejected"
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # SHA-256 of the canonical row payload; identical files produce the same
+    # fingerprint, so re-uploads for the same department+range are refused.
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class AuditLog(Base):
+    """Append-only record of who did what. Written for every upload and export."""
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String(40), nullable=False, index=True)  # "upload" | "upload_rejected" | "export"
+    detail: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 def hash_student_id(campus_id: str) -> str:
     """
     Turn a real campus ID into an irreversible 64-character fingerprint.
