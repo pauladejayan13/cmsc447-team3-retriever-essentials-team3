@@ -61,7 +61,12 @@ export default function Overview({ departments }: { departments: Department[] })
         subtitle={selectedDept
           ? `What ${selectedDept.name} delivered in the selected range.`
           : "Dean of Students portfolio at a glance — every department, one view."}
-        right={<span className="pill"><span className="dot" /> Fake data · uploads model</span>}
+        right={<>
+          <a className="btn-ghost" href={api.exportUrl(filters)} download>
+            <Icon.File /> Export CSV
+          </a>
+          <span className="pill"><span className="dot" /> Fake data · uploads model</span>
+        </>}
       />
 
       {/* ---------- filters ---------- */}

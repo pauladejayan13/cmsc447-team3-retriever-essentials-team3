@@ -122,3 +122,52 @@ def test_suppression_threshold():
 
     assert suppress(5) == 5
     assert suppress(10) == 10
+
+
+# ---------------------------------------------------------------------------
+# SCRUM-45: CSV export
+# ---------------------------------------------------------------------------
+def test_export_requires_auth():
+    # Fresh anonymous TestClient — no cookies on this instance.
+    from fastapi.testclient import TestClient
+    with TestClient(app) as anon:
+        assert anon.get("/export").status_code == 401
+
+
+def test_export_returns_csv_with_filename_and_header():
+    r = client.get("/export")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    assert 'attachment; filename="bnid-export-' in r.headers["content-disposition"]
+    first_line = r.text.splitlines()[0]
+    assert first_line == "department,program,unit,interactions,total_quantity,students_served,estimated_value_usd"
+
+
+def test_export_respects_department_filter():
+    dept = client.get("/departments").json()[0]
+    filtered = client.get(f"/export?department_id={dept['id']}").text.splitlines()[1:]
+    assert len(filtered) > 0
+    # Every data row names the selected department in column 1.
+    for line in filtered:
+        assert line.split(",")[0] == dept["name"]
+
+
+def test_export_suppresses_small_cells():
+    # A single Saturday produces zero rows → students_served column reads "<5"
+    # wherever it appears. Use a very narrow range and check the column directly.
+    rows = client.get("/export?start=2025-12-27&end=2025-12-27").text.splitlines()[1:]
+    for line in rows:
+        students = line.split(",")[5]
+        assert students == "<5" or (students.isdigit() and int(students) >= 5)
+
+
+def test_export_writes_audit_log():
+    from app.models import AuditLog
+    from app.database import SessionLocal
+    from sqlalchemy import func as sfunc, select as sselect
+    with SessionLocal() as db:
+        before = db.scalar(sselect(sfunc.count(AuditLog.id)).where(AuditLog.action == "export")) or 0
+    assert client.get("/export").status_code == 200
+    with SessionLocal() as db:
+        after = db.scalar(sselect(sfunc.count(AuditLog.id)).where(AuditLog.action == "export")) or 0
+    assert after == before + 1

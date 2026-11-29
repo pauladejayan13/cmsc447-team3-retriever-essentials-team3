@@ -91,6 +91,7 @@ export const api = {
       mapping: JSON.stringify(mapping),
     }),
   listUploads: () => getJSON<UploadHistoryRow[]>("/uploads"),
+  exportUrl: (f: Filters) => BASE + "/export" + qs(f),
 };
 
 // CSRF-protected multipart upload for state-changing endpoints with files.

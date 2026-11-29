@@ -16,17 +16,20 @@ Routes in this skeleton:
 Login routes live in auth.py (SCRUM-28). Uploads, stories and audit follow later.
 """
 
+import csv
+import io
 from datetime import date
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import CORS_ORIGINS, ENABLE_DOCS, SMALL_CELL_THRESHOLD, USD_PER_LB
 from .database import Base, engine, get_db
-from .models import Department, Interaction, Program
-from .auth import router as auth_router, current_user
+from .models import AuditLog, Department, Interaction, Program
+from .auth import User, router as auth_router, current_user
 from .uploads import router as uploads_router
 
 # Create tables on startup if they don't exist yet (fine for a skeleton;
@@ -228,6 +231,61 @@ def metrics_by_department(
         }
         for name, n, q, s in rows
     ]
+
+
+@app.get("/export")
+def export_csv(
+    department_id: int | None = Query(default=None, ge=1),
+    start: date | None = Query(default=None),
+    end: date | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """SCRUM-45: CSV download of the currently filtered dashboard (per-program
+    aggregate). Small cells are suppressed (BR-2); the action is audited."""
+    conds = base_query(department_id, start, end)
+    rows = db.execute(
+        select(
+            Department.name,
+            Program.name,
+            Program.unit,
+            func.count(Interaction.id),
+            func.coalesce(func.sum(Interaction.quantity), 0.0),
+            func.count(func.distinct(Interaction.student_hash)),
+        )
+        .join(Program, Program.id == Interaction.program_id)
+        .join(Department, Department.id == Interaction.department_id)
+        .where(*conds)
+        .group_by(Department.name, Program.name, Program.unit)
+        .order_by(Department.name, Program.name)
+    ).all()
+
+    db.add(AuditLog(
+        user_id=user.id,
+        action="export",
+        detail=f"department_id={department_id} start={start} end={end} rows={len(rows)}",
+    ))
+    db.commit()
+
+    def iter_csv():
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "department", "program", "unit", "interactions",
+            "total_quantity", "students_served", "estimated_value_usd",
+        ])
+        yield buf.getvalue(); buf.seek(0); buf.truncate()
+        for dept, prog, unit, n, q, s in rows:
+            est = round(float(q) * USD_PER_LB, 2) if unit == "lbs" else ""
+            writer.writerow([dept, prog, unit, n, round(float(q), 1), suppress(s), est])
+            yield buf.getvalue(); buf.seek(0); buf.truncate()
+
+    filename = f"bnid-export-{date.today().isoformat()}.csv"
+    return StreamingResponse(
+        iter_csv(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/metrics/programs", dependencies=[Depends(current_user)])
