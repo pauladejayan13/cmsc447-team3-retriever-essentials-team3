@@ -91,8 +91,34 @@ export const api = {
       mapping: JSON.stringify(mapping),
     }),
   listUploads: () => getJSON<UploadHistoryRow[]>("/uploads"),
+  deleteUpload: (id: number) => csrfJSON<{ deleted: boolean; rows_removed: number }>(`/uploads/${id}`, "DELETE"),
   exportUrl: (f: Filters) => BASE + "/export" + qs(f),
 };
+
+// CSRF-protected JSON request used by state-changing endpoints without a body.
+async function csrfJSON<T>(path: string, method: "DELETE" | "POST"): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(BASE + path, {
+      method,
+      credentials: "same-origin",
+      headers: { "X-BNID-Request": "1" },
+    });
+  } catch {
+    throw new Error("Cannot reach the dashboard server. Check that the backend is running.");
+  }
+  if (response.status === 401) {
+    window.dispatchEvent(new Event("bnid:unauthorized"));
+    throw new Error("Your session has ended. Please sign in again.");
+  }
+  if (!response.ok) {
+    let detail: unknown;
+    try { detail = (await response.json()).detail; } catch { /* non-JSON body */ }
+    if (typeof detail === "string") throw new Error(detail);
+    throw new Error(`Request failed (${response.status}).`);
+  }
+  return response.json() as Promise<T>;
+}
 
 // CSRF-protected multipart upload for state-changing endpoints with files.
 // Surfaces both plain string details and our {message, errors[]} payload.
@@ -134,7 +160,7 @@ async function csrfMultipart<T>(path: string, parts: Record<string, string | Fil
 }
 
 
-export type AuthUser = { id: number; email: string };
+export type AuthUser = { id: number; email: string; is_admin: boolean };
 
 async function authRequest<T>(path: string, body?: object): Promise<T> {
   let response: Response;

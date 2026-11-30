@@ -362,3 +362,99 @@ def test_uploads_history_lists_newest_first(client):
 def test_uploads_history_requires_auth():
     with TestClient(app) as browser:
         assert browser.get("/uploads").status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# SCRUM-253: admin delete upload
+# ---------------------------------------------------------------------------
+ADMIN_EMAIL = "admin@example.test"
+ADMIN_PASSWORD = "admin-user-password-253"
+
+
+@pytest.fixture
+def admin_client():
+    """Fresh DB state with one admin uploader signed in."""
+    with SessionLocal() as db:
+        db.execute(delete(Upload))
+        db.execute(delete(Interaction).where(Interaction.source == "upload"))
+        db.execute(delete(AuditLog))
+        db.execute(delete(LoginSession))
+        db.execute(delete(LoginAttempt))
+        db.execute(delete(User))
+        db.add(User(email=ADMIN_EMAIL, password_hash=hasher.hash(ADMIN_PASSWORD), is_admin=True))
+        db.commit()
+    with TestClient(app) as browser:
+        browser.post("/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}, headers=HEADERS)
+        yield browser
+
+
+def test_delete_upload_removes_rows_and_audit_logs(admin_client):
+    dept_id = service_dept_id()
+    response = post_upload(admin_client, dept_id, default_rows(n=3, start_day=1))
+    assert response.status_code == 200
+    with SessionLocal() as db:
+        upload_id = db.scalar(select(Upload.id).order_by(Upload.id.desc()))
+        rows_for_upload = db.scalar(
+            select(func.count(Interaction.id)).where(Interaction.upload_id == upload_id)
+        )
+    assert rows_for_upload == 3
+
+    result = admin_client.delete(f"/uploads/{upload_id}", headers=HEADERS)
+    assert result.status_code == 200
+    assert result.json() == {"deleted": True, "rows_removed": 3}
+
+    with SessionLocal() as db:
+        assert db.get(Upload, upload_id) is None
+        remaining = db.scalar(
+            select(func.count(Interaction.id)).where(Interaction.upload_id == upload_id)
+        )
+        assert remaining == 0
+        audit = db.scalar(
+            select(func.count(AuditLog.id)).where(AuditLog.action == "upload_deleted")
+        )
+        assert audit == 1
+
+
+def test_delete_upload_requires_admin(client):
+    """A signed-in but non-admin uploader cannot delete."""
+    dept_id = service_dept_id()
+    response = post_upload(client, dept_id, default_rows(n=1, start_day=7))
+    assert response.status_code == 200
+    with SessionLocal() as db:
+        upload_id = db.scalar(select(Upload.id).order_by(Upload.id.desc()))
+    result = client.delete(f"/uploads/{upload_id}", headers=HEADERS)
+    assert result.status_code == 403
+    with SessionLocal() as db:
+        assert db.get(Upload, upload_id) is not None
+
+
+def test_delete_upload_requires_csrf_header(admin_client):
+    dept_id = service_dept_id()
+    assert post_upload(admin_client, dept_id, default_rows(n=1, start_day=8)).status_code == 200
+    with SessionLocal() as db:
+        upload_id = db.scalar(select(Upload.id).order_by(Upload.id.desc()))
+    assert admin_client.delete(f"/uploads/{upload_id}").status_code == 403
+
+
+def test_delete_upload_unauthenticated_blocked():
+    with TestClient(app) as anon:
+        assert anon.delete("/uploads/1", headers=HEADERS).status_code == 401
+
+
+def test_delete_upload_missing_returns_404(admin_client):
+    assert admin_client.delete("/uploads/999999", headers=HEADERS).status_code == 404
+
+
+def test_delete_upload_lets_same_file_be_re_uploaded(admin_client):
+    """After deletion the duplicate fingerprint is gone, so a re-upload works."""
+    dept_id = service_dept_id()
+    rows = default_rows(n=2, start_day=18)
+    first = post_upload(admin_client, dept_id, rows)
+    assert first.status_code == 200
+    with SessionLocal() as db:
+        upload_id = db.scalar(select(Upload.id).order_by(Upload.id.desc()))
+    # Re-upload before delete is refused.
+    assert post_upload(admin_client, dept_id, rows).status_code == 409
+    assert admin_client.delete(f"/uploads/{upload_id}", headers=HEADERS).status_code == 200
+    # Re-upload after delete passes.
+    assert post_upload(admin_client, dept_id, rows).status_code == 200

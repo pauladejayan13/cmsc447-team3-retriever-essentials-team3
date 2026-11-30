@@ -75,7 +75,7 @@ function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () =>
           </div>
         )}
         {page === "overview" && <Overview departments={departments} />}
-        {page === "uploads" && <Uploads departments={departments} />}
+        {page === "uploads" && <Uploads departments={departments} user={user} />}
         {page === "populations" && <Populations />}
         {page === "accounts" && <Accounts />}
       </main>

@@ -22,10 +22,10 @@ from typing import Any, Optional
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .auth import User, current_user, require_browser_header
+from .auth import User, current_user, require_admin, require_browser_header
 from .database import get_db
 from .models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
 
@@ -232,17 +232,9 @@ def create_upload(
             program_ids[name] = new_program.id
             programs_created.append(name)
 
-    for r, sh in zip(validated, student_hashes):
-        db.add(Interaction(
-            department_id=dept.id,
-            program_id=program_ids[r.program.strip()],
-            occurred_on=r.date,
-            quantity=r.quantity,
-            student_hash=sh or None,
-            source="upload",
-        ))
-
-    db.add(Upload(
+    # Flush the Upload row first so each Interaction can point back to it;
+    # SCRUM-253 needs that link to cascade-delete a bad upload's rows.
+    upload = Upload(
         department_id=dept.id,
         uploader_id=user.id,
         file_name=file.filename or "unnamed",
@@ -251,11 +243,48 @@ def create_upload(
         start_date=start_dt,
         end_date=end_dt,
         fingerprint=fingerprint,
-    ))
+    )
+    db.add(upload)
+    db.flush()
+
+    for r, sh in zip(validated, student_hashes):
+        db.add(Interaction(
+            department_id=dept.id,
+            program_id=program_ids[r.program.strip()],
+            occurred_on=r.date,
+            quantity=r.quantity,
+            student_hash=sh or None,
+            source="upload",
+            upload_id=upload.id,
+        ))
+
     _audit(db, user, "upload", f"{file.filename}: {len(validated)} rows -> {dept.name}")
     db.commit()
 
     return {"inserted": len(validated), "programs_created": programs_created, "errors": []}
+
+
+@router.delete("/{upload_id}", dependencies=[Depends(require_browser_header)])
+def delete_upload(
+    upload_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """SCRUM-253: admin removes a bad upload and every interaction it created.
+    The upload row is deleted too so a fresh re-upload of the same file passes
+    the duplicate check. Both the delete and the row count are audit-logged."""
+    upload = db.get(Upload, upload_id)
+    if not upload:
+        raise HTTPException(404, "Upload not found.")
+    removed = db.execute(
+        delete(Interaction).where(Interaction.upload_id == upload.id)
+    ).rowcount or 0
+    file_name = upload.file_name
+    dept_id = upload.department_id
+    db.delete(upload)
+    _audit(db, admin, "upload_deleted", f"upload {upload_id} ({file_name}) dept={dept_id} rows_removed={removed}")
+    db.commit()
+    return {"deleted": True, "rows_removed": removed}
 
 
 @router.get("", dependencies=[Depends(current_user)])

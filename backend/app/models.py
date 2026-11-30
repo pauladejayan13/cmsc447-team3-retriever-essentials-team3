@@ -76,6 +76,9 @@ class Interaction(Base):
     student_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # "manual" (typed in the form) or "upload" (came from a CSV/XLSX file)
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="upload")
+    # Nullable so historical/seeded rows stay valid; set for every new upload so
+    # SCRUM-253 can delete the rows a bad upload created.
+    upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
 
     program: Mapped[Program] = relationship(back_populates="interactions")

@@ -34,6 +34,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(254), unique=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # shortcut: minimal admin flag for SCRUM-253. Replace with the role model in SCRUM-236.
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class LoginSession(Base):
@@ -66,7 +68,7 @@ def digest(value: str) -> str:
 
 
 def user_info(user: User):
-    return {"id": user.id, "email": user.email}
+    return {"id": user.id, "email": user.email, "is_admin": bool(user.is_admin)}
 
 
 def require_browser_header(request: Request):
@@ -88,6 +90,12 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         raise HTTPException(401, "Your session has expired. Please sign in again.")
     session.last_seen = time.time()
     db.commit()
+    return user
+
+
+def require_admin(user: User = Depends(current_user)) -> User:
+    if not user.is_admin:
+        raise HTTPException(403, "Admin access required.")
     return user
 
 

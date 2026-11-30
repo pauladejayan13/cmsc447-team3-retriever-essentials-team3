@@ -10,7 +10,7 @@
 //      the server validates each row and commits all-or-nothing.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Department, type UploadHistoryRow } from "../api";
+import { api, type AuthUser, type Department, type UploadHistoryRow } from "../api";
 import { Icon, PageHeader } from "../ui";
 
 // Standard columns an uploader can map source columns onto (SCRUM-14/FR-6).
@@ -35,7 +35,7 @@ function formatTimestamp(iso: string): string {
   return d.toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-export default function Uploads({ departments }: { departments: Department[] }) {
+export default function Uploads({ departments, user }: { departments: Department[]; user: AuthUser }) {
   const [deptId, setDeptId] = useState<string>("");
   const [file, setFile] = useState<File | null>(null);
   const [headers, setHeaders] = useState<string[]>([]);
@@ -124,6 +124,21 @@ export default function Uploads({ departments }: { departments: Department[] }) 
       refreshHistory();
     } finally {
       setUploading(false);
+    }
+  };
+
+  // ---- admin delete of a bad upload (SCRUM-253) ---------------------------
+  const deleteUpload = async (u: UploadHistoryRow) => {
+    const ok = window.confirm(
+      `Delete upload "${u.file_name}" (${u.row_count.toLocaleString()} rows) from ${u.department}? This cannot be undone.`,
+    );
+    if (!ok) return;
+    try {
+      const result = await api.deleteUpload(u.id);
+      setToast(`Deleted ${result.rows_removed.toLocaleString()} rows from "${u.file_name}".`);
+      refreshHistory();
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "Could not delete the upload.");
     }
   };
 
@@ -231,7 +246,7 @@ export default function Uploads({ departments }: { departments: Department[] }) 
           <p className="kpi-hint">No uploads yet.</p>
         ) : (
           <table className="data-table">
-            <thead><tr><th>Department</th><th>File</th><th>Uploader</th><th className="num">Rows</th><th>When</th><th>Status</th></tr></thead>
+            <thead><tr><th>Department</th><th>File</th><th>Uploader</th><th className="num">Rows</th><th>When</th><th>Status</th>{user.is_admin && <th aria-label="Actions"></th>}</tr></thead>
             <tbody>
               {history.map((u) => (
                 <tr key={u.id}>
@@ -241,6 +256,13 @@ export default function Uploads({ departments }: { departments: Department[] }) 
                   <td className="num">{u.row_count.toLocaleString()}</td>
                   <td>{formatTimestamp(u.timestamp)}</td>
                   <td><span className={"status " + (u.status === "accepted" ? "ok" : "bad")}>{u.status}</span></td>
+                  {user.is_admin && (
+                    <td>
+                      {u.status === "accepted" && (
+                        <button type="button" className="btn-ghost" onClick={() => deleteUpload(u)}>Delete</button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
