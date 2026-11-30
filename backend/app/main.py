@@ -288,6 +288,7 @@ def export_csv(
     )
 
 
+@app.get("/metrics/by-office-program", dependencies=[Depends(current_user)])
 @app.get("/metrics/programs", dependencies=[Depends(current_user)])
 def metrics_programs(
     department_id: int | None = Query(default=None, ge=1),

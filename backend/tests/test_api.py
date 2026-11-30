@@ -171,3 +171,27 @@ def test_export_writes_audit_log():
     with SessionLocal() as db:
         after = db.scalar(sselect(sfunc.count(AuditLog.id)).where(AuditLog.action == "export")) or 0
     assert after == before + 1
+
+
+# SCRUM-134: Office/program comparison endpoint
+
+def test_office_program_endpoint():
+    response = client.get("/metrics/by-office-program")
+    assert response.status_code == 200
+    assert response.json() == client.get("/metrics/programs").json()
+
+
+def test_office_program_department_filter():
+    dept = client.get("/departments").json()[0]
+    response = client.get(
+        f"/metrics/by-office-program?department_id={dept['id']}"
+    )
+    assert response.status_code == 200
+    rows = response.json()
+    assert len(rows) > 0
+    assert all(row["department"] == dept["name"] for row in rows)
+
+
+def test_office_program_requires_auth():
+    with TestClient(app) as anon:
+        assert anon.get("/metrics/by-office-program").status_code == 401
