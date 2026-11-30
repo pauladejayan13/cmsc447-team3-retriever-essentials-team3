@@ -1,6 +1,10 @@
 param([switch]$DryRun)
 
 $ErrorActionPreference = "Stop"
+# Capture claude's full output (Unicode arrows, box glyphs) into the log file
+# instead of the PS 5.x default UTF-16, which turns non-ASCII into mojibake.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
 $repo = "C:\Users\Paul Adejayan\cmsc447-team1-retriever-essentials-team3"
 Set-Location $repo
 
@@ -17,11 +21,15 @@ Open docs/sprint3-plan.md. Do the section for today's date; if today has none, d
 '@
 
 if ($DryRun) {
-    "echo claude -p `"$prompt`" --model opus --allowedTools `"Read,Edit,Write,Glob,Grep,Bash`"" |
-        Tee-Object -FilePath $log
+    "echo claude -p `"$prompt`" --model opus --permission-mode acceptEdits --allowedTools `"Read,Edit,Write,Glob,Grep,Bash`"" |
+        Tee-Object -FilePath $log -Encoding utf8
 } else {
-    claude -p $prompt --model opus --allowedTools "Read,Edit,Write,Glob,Grep,Bash" *>&1 |
-        Tee-Object -FilePath $log
+    claude -p $prompt --model opus --permission-mode acceptEdits --allowedTools "Read,Edit,Write,Glob,Grep,Bash" *>&1 |
+        Tee-Object -FilePath $log -Encoding utf8
+    # Belt and braces: the daily prompt asks claude to push, but if it didn't
+    # (interrupted, retry, hit a block), make sure the commits it made still
+    # reach origin.
+    git push origin SCRUM-23-walking-skeleton
 }
 
 Write-Host "[daily-sprint] log: $log"
