@@ -83,6 +83,7 @@ export const api = {
   trend: (f: Filters) => getJSON<TrendPoint[]>("/metrics/trend" + qs(f)),
   byDepartment: (f: Filters) => getJSON<DepartmentTotals[]>("/metrics/by-department" + qs(f)),
   programs: (f: Filters) => getJSON<ProgramTotals[]>("/metrics/programs" + qs(f)),
+  byOfficeProgram: (f: Filters) => getJSON<ProgramTotals[]>("/metrics/by-office-program" + qs(f)),
   previewUpload: (file: File) => csrfMultipart<UploadPreview>("/uploads/preview", { file }),
   upload: (file: File, department_id: number, mapping: Record<string, string>) =>
     csrfMultipart<UploadResult>("/uploads", {

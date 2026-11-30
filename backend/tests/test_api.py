@@ -284,3 +284,26 @@ def test_aggregate_entry_reuses_existing_program():
             Program.department_id == dept_id, Program.name == program_name
         ))
         assert count == 1
+# ---------------------------------------------------------------------------
+# SCRUM-134: Office/program comparison endpoint
+# ---------------------------------------------------------------------------
+def test_office_program_endpoint():
+    response = client.get("/metrics/by-office-program")
+    assert response.status_code == 200
+    assert response.json() == client.get("/metrics/programs").json()
+
+
+def test_office_program_department_filter():
+    dept = client.get("/departments").json()[0]
+    response = client.get(
+        f"/metrics/by-office-program?department_id={dept['id']}"
+    )
+    assert response.status_code == 200
+    rows = response.json()
+    assert len(rows) > 0
+    assert all(row["department"] == dept["name"] for row in rows)
+
+
+def test_office_program_requires_auth():
+    with TestClient(app) as anon:
+        assert anon.get("/metrics/by-office-program").status_code == 401
