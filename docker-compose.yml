@@ -1,0 +1,51 @@
+# docker-compose.yml — starts the whole system with ONE command:  docker compose up
+# Three containers: db (PostgreSQL), backend (FastAPI), frontend (React/Vite).
+# They talk to each other by service name (backend reaches the DB at host "db").
+
+services:
+
+  db:
+    image: postgres:16                 # official PostgreSQL image, no build needed
+    environment:                       # these create the database on first start
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app}   # from .env; "app" only if unset (dev)
+      POSTGRES_DB: bnid                # "Basic Needs Impact Dashboard"
+    ports:
+      - "127.0.0.1:5432:5432"          # only THIS computer can reach the DB, not the network
+    volumes:
+      - dbdata:/var/lib/postgresql/data   # keeps data between restarts
+    healthcheck:                       # backend waits until Postgres answers
+      test: ["CMD-SHELL", "pg_isready -U app -d bnid"]
+      interval: 3s
+      retries: 10
+
+  backend:
+    build: ./backend                   # uses backend/Dockerfile
+    env_file:                          # secrets and settings (copy .env.example → .env)
+      - path: .env
+        required: false                # skip quietly if you haven't made one yet
+    environment:
+      DATABASE_URL: postgresql://app:${POSTGRES_PASSWORD:-app}@db:5432/bnid   # "db" = the service above
+      CORS_ORIGINS: http://localhost:5173
+    volumes:
+      - ./backend:/code                # live-reload: edit a file on your laptop, server restarts
+    ports:
+      - "8000:8000"                    # API at http://localhost:8000, docs at /docs
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend                  # uses frontend/Dockerfile
+    environment:
+      VITE_API_URL: http://backend:8000   # vite.config.ts proxies /api → here
+    volumes:
+      - ./frontend:/app                # live-reload for the React code
+      - /app/node_modules              # ...but keep node_modules inside the container
+    ports:
+      - "5173:5173"                    # open http://localhost:5173 in your browser
+    depends_on:
+      - backend
+
+volumes:
+  dbdata:                              # named volume for Postgres files
