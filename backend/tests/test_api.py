@@ -171,3 +171,116 @@ def test_export_writes_audit_log():
     with SessionLocal() as db:
         after = db.scalar(sselect(sfunc.count(AuditLog.id)).where(AuditLog.action == "export")) or 0
     assert after == before + 1
+
+
+# ---------------------------------------------------------------------------
+# SCRUM-244: manual aggregate entry
+# ---------------------------------------------------------------------------
+HEADERS = {"X-BNID-Request": "1"}
+
+
+def _service_dept_id() -> int:
+    from app.database import SessionLocal
+    from sqlalchemy import select as sselect
+    from app.models import Department
+    with SessionLocal() as db:
+        return db.scalar(sselect(Department.id).where(Department.kind == "service"))
+
+
+def test_aggregate_entry_requires_auth():
+    with TestClient(app) as anon:
+        response = anon.post(
+            "/interactions/aggregate",
+            json={"department_id": 1, "program": "Fair", "unit": "attendees", "occurred_on": "2026-10-01", "quantity": 100},
+            headers=HEADERS,
+        )
+        assert response.status_code == 401
+
+
+def test_aggregate_entry_requires_csrf_header():
+    response = client.post(
+        "/interactions/aggregate",
+        json={"department_id": _service_dept_id(), "program": "Fair", "unit": "attendees", "occurred_on": "2026-10-01", "quantity": 100},
+    )
+    assert response.status_code == 403
+
+
+def test_aggregate_entry_inserts_single_interaction_and_audits():
+    from app.models import AuditLog, Interaction, Program
+    from app.database import SessionLocal
+    from sqlalchemy import func as sfunc, select as sselect
+    dept_id = _service_dept_id()
+    program_name = "SCRUM-244 resource fair"
+    with SessionLocal() as db:
+        db.execute(sselect(Program).where(Program.name == program_name))  # no-op; keep style
+        before_rows = db.scalar(sselect(sfunc.count(Interaction.id)).where(Interaction.source == "manual_aggregate")) or 0
+        before_audit = db.scalar(sselect(sfunc.count(AuditLog.id)).where(AuditLog.action == "aggregate_entry")) or 0
+    response = client.post(
+        "/interactions/aggregate",
+        json={
+            "department_id": dept_id,
+            "program": program_name,
+            "unit": "attendees",
+            "occurred_on": "2026-10-15",
+            "quantity": 230,
+            "note": "Welcome Week fair",
+        },
+        headers=HEADERS,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["inserted"] == 1
+    assert body["program_created"] is True
+    assert body["unit"] == "attendees"
+    with SessionLocal() as db:
+        after_rows = db.scalar(sselect(sfunc.count(Interaction.id)).where(Interaction.source == "manual_aggregate")) or 0
+        after_audit = db.scalar(sselect(sfunc.count(AuditLog.id)).where(AuditLog.action == "aggregate_entry")) or 0
+        row = db.scalar(sselect(Interaction).where(Interaction.source == "manual_aggregate").order_by(Interaction.id.desc()))
+    assert after_rows == before_rows + 1
+    assert after_audit == before_audit + 1
+    assert row.quantity == 230
+    assert row.student_hash is None
+
+
+def test_aggregate_entry_rejects_unknown_department():
+    response = client.post(
+        "/interactions/aggregate",
+        json={"department_id": 999999, "program": "X", "unit": "visits", "occurred_on": "2026-10-15", "quantity": 1},
+        headers=HEADERS,
+    )
+    assert response.status_code == 422
+
+
+def test_aggregate_entry_rejects_non_positive_quantity():
+    response = client.post(
+        "/interactions/aggregate",
+        json={"department_id": _service_dept_id(), "program": "X", "unit": "visits", "occurred_on": "2026-10-15", "quantity": 0},
+        headers=HEADERS,
+    )
+    assert response.status_code == 422
+
+
+def test_aggregate_entry_reuses_existing_program():
+    """Submitting twice for the same (department, program) must not create a
+    duplicate Program row — the second call reuses the first one."""
+    from app.models import Program
+    from app.database import SessionLocal
+    from sqlalchemy import func as sfunc, select as sselect
+    dept_id = _service_dept_id()
+    program_name = "SCRUM-244 reused program"
+    payload = {
+        "department_id": dept_id,
+        "program": program_name,
+        "unit": "visits",
+        "occurred_on": "2026-10-20",
+        "quantity": 5,
+    }
+    first = client.post("/interactions/aggregate", json=payload, headers=HEADERS)
+    assert first.status_code == 200 and first.json()["program_created"] is True
+    second = client.post("/interactions/aggregate", json={**payload, "occurred_on": "2026-10-21"}, headers=HEADERS)
+    assert second.status_code == 200 and second.json()["program_created"] is False
+    with SessionLocal() as db:
+        count = db.scalar(sselect(sfunc.count(Program.id)).where(
+            Program.department_id == dept_id, Program.name == program_name
+        ))
+        assert count == 1

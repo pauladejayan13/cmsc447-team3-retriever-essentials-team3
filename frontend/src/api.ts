@@ -92,17 +92,37 @@ export const api = {
     }),
   listUploads: () => getJSON<UploadHistoryRow[]>("/uploads"),
   deleteUpload: (id: number) => csrfJSON<{ deleted: boolean; rows_removed: number }>(`/uploads/${id}`, "DELETE"),
+  createAggregate: (entry: AggregateEntry) =>
+    csrfJSONBody<AggregateResult>("/interactions/aggregate", "POST", entry),
   exportUrl: (f: Filters) => BASE + "/export" + qs(f),
 };
 
+// SCRUM-244: one-off aggregate total for a service that isn't tracked per visit.
+export type AggregateEntry = {
+  department_id: number;
+  program: string;
+  unit: string;
+  occurred_on: string;
+  quantity: number;
+  note?: string;
+};
+export type AggregateResult = { inserted: number; program_created: boolean; program: string; unit: string };
+
 // CSRF-protected JSON request used by state-changing endpoints without a body.
 async function csrfJSON<T>(path: string, method: "DELETE" | "POST"): Promise<T> {
+  return csrfJSONBody<T>(path, method);
+}
+
+async function csrfJSONBody<T>(path: string, method: "DELETE" | "POST", body?: object): Promise<T> {
   let response: Response;
   try {
     response = await fetch(BASE + path, {
       method,
       credentials: "same-origin",
-      headers: { "X-BNID-Request": "1" },
+      headers: body === undefined
+        ? { "X-BNID-Request": "1" }
+        : { "X-BNID-Request": "1", "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new Error("Cannot reach the dashboard server. Check that the backend is running.");
@@ -115,6 +135,10 @@ async function csrfJSON<T>(path: string, method: "DELETE" | "POST"): Promise<T> 
     let detail: unknown;
     try { detail = (await response.json()).detail; } catch { /* non-JSON body */ }
     if (typeof detail === "string") throw new Error(detail);
+    if (Array.isArray(detail) && detail.length > 0 && typeof detail[0] === "object") {
+      const first = detail[0] as { msg?: string; loc?: unknown[] };
+      throw new Error(`${first.msg ?? "Validation failed"}${first.loc ? ` (${first.loc.join(".")})` : ""}`);
+    }
     throw new Error(`Request failed (${response.status}).`);
   }
   return response.json() as Promise<T>;

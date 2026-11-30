@@ -5,7 +5,7 @@ One section per day, Nov 30 through Dec 5. Each checkbox is a Jira ticket; the d
 ## Mon 11/30
 
 - [x] SCRUM-253 Delete or replace a bad upload (admin only, confirm first, audit-logged)
-- [ ] SCRUM-244 Manual entry of an aggregate total for untracked services
+- [x] SCRUM-244 Manual entry of an aggregate total for untracked services
 
 ## Tue 12/1
 

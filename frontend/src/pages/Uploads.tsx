@@ -50,6 +50,17 @@ export default function Uploads({ departments, user }: { departments: Department
   const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // SCRUM-244: inline form for a single aggregate total (untracked service).
+  const [aggDept, setAggDept] = useState<string>("");
+  const [aggProgram, setAggProgram] = useState("");
+  const [aggUnit, setAggUnit] = useState("attendees");
+  const [aggDate, setAggDate] = useState("");
+  const [aggQty, setAggQty] = useState("");
+  const [aggNote, setAggNote] = useState("");
+  const [aggSubmitting, setAggSubmitting] = useState(false);
+  const aggQtyNum = Number(aggQty);
+  const aggValid = aggDept !== "" && aggProgram.trim() !== "" && aggDate !== "" && aggQty !== "" && aggQtyNum > 0;
+
   // Load recent-uploads history on mount (SCRUM-34).
   const refreshHistory = () => {
     api.listUploads()
@@ -124,6 +135,29 @@ export default function Uploads({ departments, user }: { departments: Department
       refreshHistory();
     } finally {
       setUploading(false);
+    }
+  };
+
+  // ---- submit one aggregate total (SCRUM-244) -----------------------------
+  const submitAggregate = async () => {
+    if (!aggValid) return;
+    setAggSubmitting(true);
+    try {
+      const result = await api.createAggregate({
+        department_id: Number(aggDept),
+        program: aggProgram.trim(),
+        unit: aggUnit.trim() || "visits",
+        occurred_on: aggDate,
+        quantity: aggQtyNum,
+        note: aggNote.trim() || undefined,
+      });
+      const extra = result.program_created ? ` (created program "${result.program}")` : "";
+      setToast(`Recorded ${aggQtyNum.toLocaleString()} ${result.unit} for ${aggProgram.trim()}${extra}.`);
+      setAggProgram(""); setAggQty(""); setAggNote("");
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "Could not save the entry.");
+    } finally {
+      setAggSubmitting(false);
     }
   };
 
@@ -237,6 +271,57 @@ export default function Uploads({ departments, user }: { departments: Department
       )}
 
       {toast && <div className="toast reveal" role="status"><Icon.Check /> {toast}</div>}
+
+      {/* ---------- aggregate total for untracked services (SCRUM-244) ---------- */}
+      <section className="panel reveal" style={{ ["--i" as string]: 3, marginTop: 20 }}>
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">Record an aggregate total</h2>
+            <p className="panel-sub">For services that aren't tracked per visit — e.g. "230 attendees at the resource fair".</p>
+          </div>
+        </div>
+        <div className="mapping">
+          <div className="filter">
+            <label htmlFor="agg-dept">Department</label>
+            <select id="agg-dept" value={aggDept} onChange={(e) => setAggDept(e.target.value)}>
+              <option value="">Select…</option>
+              {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            </select>
+          </div>
+          <div className="filter">
+            <label htmlFor="agg-program">Program / service</label>
+            <input id="agg-program" type="text" value={aggProgram} onChange={(e) => setAggProgram(e.target.value)} placeholder="e.g. Resource fair" maxLength={120} />
+          </div>
+          <div className="filter">
+            <label htmlFor="agg-unit">Unit</label>
+            <select id="agg-unit" value={aggUnit} onChange={(e) => setAggUnit(e.target.value)}>
+              <option value="attendees">attendees</option>
+              <option value="visits">visits</option>
+              <option value="items">items</option>
+              <option value="lbs">lbs</option>
+              <option value="usd">usd</option>
+            </select>
+          </div>
+          <div className="filter">
+            <label htmlFor="agg-date">Date</label>
+            <input id="agg-date" type="date" value={aggDate} onChange={(e) => setAggDate(e.target.value)} />
+          </div>
+          <div className="filter">
+            <label htmlFor="agg-qty">Total</label>
+            <input id="agg-qty" type="number" min="0" step="any" value={aggQty} onChange={(e) => setAggQty(e.target.value)} placeholder="e.g. 230" />
+          </div>
+          <div className="filter">
+            <label htmlFor="agg-note">Note (optional)</label>
+            <input id="agg-note" type="text" value={aggNote} onChange={(e) => setAggNote(e.target.value)} placeholder="context" maxLength={200} />
+          </div>
+        </div>
+        <div className="upload-footer">
+          <span className="kpi-hint">Stored as a single interaction (no per-student data). Audit-logged.</span>
+          <button type="button" className="btn-primary" disabled={!aggValid || aggSubmitting} onClick={submitAggregate}>
+            {aggSubmitting ? "Saving…" : "Record total"}
+          </button>
+        </div>
+      </section>
 
       {/* ---------- history (SCRUM-34) ---------- */}
       <section className="panel reveal" style={{ ["--i" as string]: 3, marginTop: 20 }}>

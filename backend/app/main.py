@@ -23,13 +23,14 @@ from datetime import date
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import CORS_ORIGINS, ENABLE_DOCS, SMALL_CELL_THRESHOLD, USD_PER_LB
 from .database import Base, engine, get_db
 from .models import AuditLog, Department, Interaction, Program
-from .auth import User, router as auth_router, current_user
+from .auth import User, router as auth_router, current_user, require_browser_header
 from .uploads import router as uploads_router
 
 # Create tables on startup if they don't exist yet (fine for a skeleton;
@@ -286,6 +287,56 @@ def export_csv(
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+class AggregateEntry(BaseModel):
+    """SCRUM-244: an aggregate total a coordinator enters by hand because the
+    service isn't tracked per-visit (e.g. 230 attendees at a resource fair)."""
+    department_id: int = Field(ge=1)
+    program: str = Field(min_length=1, max_length=120)
+    unit: str = Field(default="visits", min_length=1, max_length=20)
+    occurred_on: date
+    quantity: float = Field(gt=0)
+    note: str | None = Field(default=None, max_length=200)
+
+
+@app.post("/interactions/aggregate", dependencies=[Depends(require_browser_header)])
+def create_aggregate_entry(
+    entry: AggregateEntry,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Record a single aggregate total for a service that isn't tracked per
+    student. Stored as one Interaction row (source="manual_aggregate", no
+    student_hash) so dashboards and exports include it alongside file uploads."""
+    dept = db.get(Department, entry.department_id)
+    if not dept:
+        raise HTTPException(422, "Unknown department.")
+    name = entry.program.strip()
+    unit = entry.unit.strip() or "visits"
+    program = db.scalar(
+        select(Program).where(Program.department_id == dept.id, Program.name == name)
+    )
+    created = False
+    if not program:
+        program = Program(department_id=dept.id, name=name, unit=unit)
+        db.add(program)
+        db.flush()
+        created = True
+    db.add(Interaction(
+        department_id=dept.id,
+        program_id=program.id,
+        occurred_on=entry.occurred_on,
+        quantity=entry.quantity,
+        student_hash=None,
+        source="manual_aggregate",
+    ))
+    detail = f"{name} on {entry.occurred_on.isoformat()}: {entry.quantity} {program.unit} -> {dept.name}"
+    if entry.note:
+        detail += f" ({entry.note[:80]})"
+    db.add(AuditLog(user_id=user.id, action="aggregate_entry", detail=detail[:1000]))
+    db.commit()
+    return {"inserted": 1, "program_created": created, "program": name, "unit": program.unit}
 
 
 @app.get("/metrics/programs", dependencies=[Depends(current_user)])
