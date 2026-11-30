@@ -15,6 +15,11 @@ import {
 import { api, Department, DepartmentTotals, Filters, ProgramTotals, Summary, TrendPoint } from "../api";
 import { EmptyState, Icon, Kpi, PageHeader } from "../ui";
 
+
+const PROGRAM_COLORS = [
+  "#FDB515", "#333333", "#527DA5",
+  "#629B78", "#9467BD", "#D97706",
+];
 const GOLD = "#FDB515";
 const INK = "#0A0A0A";
 const INK_DIM = "#D4D4D4";
@@ -32,7 +37,7 @@ export default function Overview({ departments }: { departments: Department[] })
   useEffect(() => {
     setError(null);
     setLoading(true);
-    Promise.all([api.summary(filters), api.trend(filters), api.byDepartment(filters), api.programs(filters)])
+    Promise.all([api.summary(filters), api.trend(filters), api.byDepartment(filters), api.byOfficeProgram(filters)])
       .then(([s, t, d, p]) => { setSummary(s); setTrend(t); setByDept(d); setPrograms(p); })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
@@ -52,7 +57,23 @@ export default function Overview({ departments }: { departments: Department[] })
   const usd = programs.reduce((a, p) => a + (p.estimated_value_usd ?? 0), 0);
   const attendees = programs.filter((p) => p.unit === "attendees").reduce((a, p) => a + p.total_quantity, 0);
   const items = programs.filter((p) => p.unit === "items").reduce((a, p) => a + p.total_quantity, 0);
+    const programNames = Array.from(
+    new Set(programs.map((p) => p.program))
+  );
 
+  const comparisonData = Array.from(
+    new Set(programs.map((p) => p.department))
+  ).map((department) => ({
+    department,
+    values: programNames.map((program) =>
+      programs
+        .filter((p) =>
+          p.department === department &&
+          p.program === program
+        )
+        .reduce((sum, p) => sum + p.interactions, 0)
+    ),
+  }));
   return (
     <>
       <PageHeader
@@ -170,7 +191,72 @@ export default function Overview({ departments }: { departments: Department[] })
           )}
         </div>
       </section>
+            {/* SCRUM-135: Office/program comparison */}
+      <section className="panel reveal"
+        style={{ marginTop: 20, minWidth: 0 }}>
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">
+              Office/Program Comparison
+            </h2>
+            <p className="panel-sub">
+              Student interactions by department and program.
+            </p>
+          </div>
+        </div>
 
+        {loading ? (
+          <div className="skeleton block" aria-hidden />
+        ) : comparisonData.length === 0 ? (
+          <EmptyState
+            title="No programs to compare"
+            hint="Try adjusting the filters."
+          />
+        ) : (
+          <>
+            <ResponsiveContainer width="100%" height={320}>
+              <BarChart data={comparisonData}
+                margin={{ top: 8, right: 12, left: 0, bottom: 20 }}>
+                <CartesianGrid strokeDasharray="2 4"
+                  vertical={false} />
+                <XAxis dataKey="department" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                {programNames.map((program, index) => (
+                  <Bar
+                    key={program}
+                    dataKey={`values[${index}]`}
+                    name={program}
+                    fill={PROGRAM_COLORS[index % PROGRAM_COLORS.length]}
+                    radius={[4, 4, 0, 0]}
+                  />
+                ))}
+              </BarChart>
+            </ResponsiveContainer>
+
+            <div style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 12,
+              justifyContent: "center"
+            }}>
+              {programNames.map((program, index) => (
+                <span key={program}>
+                  <span style={{
+                    display: "inline-block",
+                    width: 12,
+                    height: 12,
+                    marginRight: 6,
+                    backgroundColor:
+                      PROGRAM_COLORS[index % PROGRAM_COLORS.length]
+                  }} />
+                  {program}
+                </span>
+              ))}
+            </div>
+          </>
+        )}
+      </section>
       {/* ---------- program breakdown table ---------- */}
       <section className="panel reveal" style={{ ["--i" as string]: 5, marginTop: 20 }}>
         <div className="panel-head">
