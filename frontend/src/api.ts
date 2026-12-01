@@ -8,10 +8,22 @@ import { friendlyError } from "./ui";
 // complain here instead of the page silently breaking.
 export type Department = { id: number; name: string; kind: string };
 
+export type ProvenanceEntry = {
+  department: string;
+  latest_upload: string | null;
+};
+
 export type Summary = {
   interactions: number;
   total_quantity: number;
-  students_served: number | string;   // number, or "<5" when suppressed (BR-2)
+  students_served: number | string;
+  provenance: {
+    interactions: ProvenanceEntry[];
+    total_quantity: ProvenanceEntry[];
+    students_served: ProvenanceEntry[];
+    food_distributed: ProvenanceEntry[];
+    attendance: ProvenanceEntry[];
+  };
 };
 
 export type TrendPoint = { period: string; quantity: number; interactions: number };

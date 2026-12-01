@@ -108,22 +108,22 @@ export default function Overview({ departments }: { departments: Department[] })
       <section className="kpis reveal" style={{ ["--i" as string]: 2 }} aria-label="Summary">
         {selectedDept?.kind === "service" && lbs > 0 ? (
           <>
-            <Kpi icon={<Icon.Box />} label="Food distributed" value={lbs} suffix=" lbs" hint="Pantry + market, PantrySoft export" loading={loading} />
-            <Kpi icon={<Icon.Dollar />} label="Estimated value" value={usd} prefix="$" hint="USDA average $/lb" loading={loading} />
-            <Kpi icon={<Icon.Pulse />} label="Visits" value={summary?.interactions} hint="Every check-in counts once" loading={loading} />
-            <Kpi icon={<Icon.User />} label="Students served" value={summary?.students_served} hint="Distinct hashed IDs" loading={loading} suppressBadge />
+            <Kpi icon={<Icon.Box />}    label="Food distributed" value={lbs}                        suffix=" lbs" hint="Pantry + market, PantrySoft export" loading={loading} provenance={summary?.provenance?.food_distributed} />
+            <Kpi icon={<Icon.Dollar />} label="Estimated value"  value={usd}                        prefix="$"    hint="USDA average $/lb"                 loading={loading} provenance={summary?.provenance?.food_distributed} />
+            <Kpi icon={<Icon.Pulse />}  label="Visits"           value={summary?.interactions}                    hint="Every check-in counts once"         loading={loading} provenance={summary?.provenance?.interactions} />
+            <Kpi icon={<Icon.User />}   label="Students served"  value={summary?.students_served}                 hint="Unique students in this office"      loading={loading} suppressBadge provenance={summary?.provenance?.students_served} />
           </>
         ) : selectedDept?.kind === "engagement" ? (
           <>
-            <Kpi icon={<Icon.Users />} label="Attendance" value={attendees} hint="Event + center check-ins" loading={loading} />
-            <Kpi icon={<Icon.Pulse />} label="Interactions" value={summary?.interactions} hint="Total touch-points in range" loading={loading} />
-            <Kpi icon={<Icon.User />} label="Students reached" value={summary?.students_served} hint="Distinct hashed IDs" loading={loading} suppressBadge />
+            <Kpi icon={<Icon.Users />} label="Attendance"    value={attendees}                 hint="Event + center check-ins"        loading={loading} provenance={summary?.provenance?.attendance} />
+            <Kpi icon={<Icon.Pulse />} label="Interactions"  value={summary?.interactions}     hint="Total touch-points in range"     loading={loading} provenance={summary?.provenance?.interactions} />
+            <Kpi icon={<Icon.User />}  label="Students reached" value={summary?.students_served} hint="Unique students in this office" loading={loading} suppressBadge provenance={summary?.provenance?.students_served} />
           </>
         ) : (
           <>
-            <Kpi icon={<Icon.Pulse />} label="Interactions" value={summary?.interactions} hint="Total student touch-points in range" loading={loading} />
-            <Kpi icon={<Icon.Box />} label="Food distributed" value={lbs} suffix=" lbs" hint={items ? `+ ${Math.round(items).toLocaleString()} clothing items` : "Across all pantry programs"} loading={loading} />
-            <Kpi icon={<Icon.User />} label="Students served" value={summary?.students_served} hint="Unique students, all departments" loading={loading} suppressBadge />
+            <Kpi icon={<Icon.Pulse />} label="Interactions"     value={summary?.interactions}     hint="Total student touch-points in range" loading={loading} provenance={summary?.provenance?.interactions} />
+            <Kpi icon={<Icon.Box />}   label="Food distributed" value={lbs} suffix=" lbs"        hint={items ? `+ ${Math.round(items).toLocaleString()} clothing items` : "Across all pantry programs"} loading={loading} provenance={summary?.provenance?.food_distributed} />
+            <Kpi icon={<Icon.User />}  label="Students served"  value={summary?.students_served} hint="Unique students, all departments"    loading={loading} suppressBadge provenance={summary?.provenance?.students_served} />
           </>
         )}
       </section>

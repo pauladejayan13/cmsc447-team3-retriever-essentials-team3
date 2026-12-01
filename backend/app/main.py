@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from . import config, reminders
 from .config import CORS_ORIGINS, ENABLE_DOCS, REMINDERS_ENABLED, SMALL_CELL_THRESHOLD, USD_PER_LB
 from .database import Base, engine, get_db
-from .models import AuditLog, Department, Interaction, Program, hash_student_id
+from .models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
 from .auth import User, require_admin, router as auth_router, current_user, require_browser_header
 from .mapping_profiles import router as mapping_profiles_router
 from .schema_upgrades import ensure_columns
@@ -158,7 +158,37 @@ def base_query(dept_id: int | None, start: date | None, end: date | None):
         conds.append(Interaction.occurred_on <= end)
     return conds
 
+def metric_provenance(db: Session, conds, protect_students=False):
+    rows = db.execute(
+        select(
+            Department.name,
+            func.max(Upload.created_at),
+            func.count(func.distinct(Interaction.student_hash)),
+        )
+        .select_from(Interaction)
+        .join(Department, Interaction.department_id == Department.id)
+        .outerjoin(
+            Upload,
+            (Interaction.upload_id == Upload.id)
+            & (Upload.status == "accepted"),
+        )
+        .where(*conds)
+        .group_by(Department.id, Department.name)
+        .order_by(Department.name)
+    ).all()
 
+    if protect_students and any(
+        count < SMALL_CELL_THRESHOLD for _, _, count in rows
+    ):
+        return []
+
+    return [
+        {
+            "department": name,
+            "latest_upload": uploaded_at.isoformat() if uploaded_at else None,
+        }
+        for name, uploaded_at, _ in rows
+    ]
 # ---------------------------------------------------------------------------
 # routes
 # ---------------------------------------------------------------------------
@@ -218,10 +248,36 @@ def metrics_summary(
     ).one()
 
     interactions, total_quantity, students = row
+
     return {
         "interactions": interactions,
         "total_quantity": round(float(total_quantity), 1),
-        "students_served": suppress(students),          # BR-2 applied here
+        "students_served": suppress(students),
+        "provenance": {
+            "interactions": metric_provenance(db, conds),
+            "total_quantity": metric_provenance(db, conds),
+            "students_served": (
+                metric_provenance(
+                    db,
+                    [*conds, Interaction.student_hash.is_not(None)],
+                    protect_students=True,
+                )
+                if students >= SMALL_CELL_THRESHOLD
+                else []
+            ),
+            "food_distributed": metric_provenance(
+                db,
+                [*conds, Interaction.program_id.in_(
+                    select(Program.id).where(Program.unit == "lbs")
+                )],
+            ),
+            "attendance": metric_provenance(
+                db,
+                [*conds, Interaction.program_id.in_(
+                    select(Program.id).where(Program.unit == "attendees")
+                )],
+            ),
+        },
     }
 
 

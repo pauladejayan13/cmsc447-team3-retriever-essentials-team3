@@ -2,11 +2,12 @@
 // dialog, status pill, timestamp + error helpers) used by every page.
 // Pulled out of App.tsx so Overview, Uploads and Populations can all use them.
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ProvenanceEntry } from "./api";
 
 /** One KPI block.  Shows a shimmer while loading and "—" when there is no value. */
 export function Kpi({
-  icon, label, value, hint, loading, suppressBadge, prefix, suffix,
+  icon, label, value, hint, loading, suppressBadge, prefix, suffix, provenance,
 }: {
   icon?: ReactNode;
   label: string;
@@ -16,12 +17,43 @@ export function Kpi({
   suppressBadge?: boolean;   // show the "<5 suppressed" tag when the API returns "<5"
   prefix?: string;           // e.g. "$"
   suffix?: string;           // e.g. " lbs"
+  provenance?: ProvenanceEntry[];
 }) {
   const suppressed = typeof value === "string" && value.startsWith("<");
+  // SCRUM-254 provenance: show the per-department "latest upload" line as a
+  // native hover tooltip AND as a click-to-open dialog so the sources meet
+  // the keyboard + screen-reader bar. Replaces the window.alert from the
+  // feature PR with our shared ConfirmDialog (single Close action).
+  const hasProvenance = !suppressed && !loading && value !== undefined && !!provenance;
+  const provenanceLines = hasProvenance && provenance
+    ? (provenance.length === 0
+        ? ["Sources unavailable or withheld for privacy."]
+        : provenance.map((entry) =>
+            `${entry.department} — Latest upload: ${
+              entry.latest_upload ? entry.latest_upload.slice(0, 10) : "no recorded upload"
+            }`
+          ))
+    : [];
+  const provenanceTitle = provenanceLines.join("\n");
+  const [provenanceOpen, setProvenanceOpen] = useState(false);
   return (
     <div className="kpi">
       <div className="kpi-label">{icon}{label}</div>
-      <div className="kpi-value">
+      <div
+        className="kpi-value"
+        title={hasProvenance ? provenanceTitle : undefined}
+        role={hasProvenance ? "button" : undefined}
+        tabIndex={hasProvenance ? 0 : undefined}
+        aria-label={hasProvenance ? `${label}: ${value}. Show data sources.` : undefined}
+        onClick={() => { if (hasProvenance) setProvenanceOpen(true); }}
+        onKeyDown={(event) => {
+          if (hasProvenance && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            setProvenanceOpen(true);
+          }
+        }}
+        style={{ cursor: hasProvenance ? "pointer" : undefined }}
+      >
         {loading ? (
           <span className="skeleton num" aria-hidden />
         ) : value === undefined ? (
@@ -38,6 +70,18 @@ export function Kpi({
           Suppressed &lt; 5
         </span>
       )}
+      <ConfirmDialog
+        open={provenanceOpen}
+        title={`Data sources — ${label}`}
+        description="Where this number came from. Each line is a department and the last time it uploaded in the selected range."
+        confirmLabel="Close"
+        onConfirm={() => setProvenanceOpen(false)}
+        onCancel={() => setProvenanceOpen(false)}
+      >
+        <ul className="provenance-list">
+          {provenanceLines.map((line, i) => <li key={i}>{line}</li>)}
+        </ul>
+      </ConfirmDialog>
     </div>
   );
 }
