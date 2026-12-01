@@ -42,9 +42,13 @@ export function Kpi({
       <div
         className="kpi-value"
         title={hasProvenance ? provenanceTitle : undefined}
+        // axe's label-content-name-mismatch requires the visible text to be
+        // part of the accessible name. The visible text is the number itself,
+        // so we let the children be the accessible name and announce the
+        // action via aria-haspopup instead of overriding with aria-label.
         role={hasProvenance ? "button" : undefined}
         tabIndex={hasProvenance ? 0 : undefined}
-        aria-label={hasProvenance ? `${label}: ${value}. Show data sources.` : undefined}
+        aria-haspopup={hasProvenance ? "dialog" : undefined}
         onClick={() => { if (hasProvenance) setProvenanceOpen(true); }}
         onKeyDown={(event) => {
           if (hasProvenance && (event.key === "Enter" || event.key === " ")) {
