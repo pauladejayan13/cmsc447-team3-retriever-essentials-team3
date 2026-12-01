@@ -125,39 +125,27 @@ def preview(file: UploadFile = File(...)) -> dict:
     }
 
 
-@router.post("", dependencies=[Depends(require_browser_header)])
-def create_upload(
-    department_id: int = Form(..., ge=1),
-    mapping: str = Form(...),
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    user: User = Depends(current_user),
+def ingest_dataframe(
+    db: Session,
+    user: User,
+    dept: Department,
+    df: "pd.DataFrame",
+    mapping_dict: dict,
+    file_name: str,
+    audit_action: str = "upload",
 ) -> dict:
-    """Accept a mapped file, validate every row, and commit all-or-nothing."""
-    dept = db.get(Department, department_id)
-    if not dept:
-        raise HTTPException(422, "Unknown department.")
-
-    try:
-        mapping_dict = json.loads(mapping)
-        if not isinstance(mapping_dict, dict):
-            raise ValueError("mapping must be an object")
-    except (ValueError, json.JSONDecodeError):
-        raise HTTPException(422, "mapping must be a JSON object of {source_column: target_key}.")
-
-    df = _read_dataframe(file)
-
-    # Rename source columns to the standard target keys. Unknown targets
-    # (anything outside VALID_TARGETS) and empty mappings are dropped so a
-    # stray source column can't clobber a required one.
+    """Shared ingest path used by the file upload (SCRUM-33) and the Google
+    Sheets sync (SCRUM-59). Behaviour is identical to the original inline
+    body: rename columns via `mapping_dict`, validate rows, fingerprint,
+    reject duplicates, auto-create programs, and insert interactions. Raises
+    HTTPException on any failure so callers don't have to translate errors."""
     rename = {src: tgt for src, tgt in mapping_dict.items() if tgt in VALID_TARGETS and src in df.columns}
     df = df.rename(columns=rename)
-    # Drop any columns that aren't one of our standard targets after renaming.
     df = df[[c for c in df.columns if c in VALID_TARGETS]]
 
     missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
     if missing:
-        _audit(db, user, "upload_rejected", f"{file.filename}: missing columns {missing}")
+        _audit(db, user, "upload_rejected", f"{file_name}: missing columns {missing}")
         db.commit()
         raise HTTPException(422, f"Missing required column(s): {', '.join(missing)}.")
 
@@ -177,13 +165,10 @@ def create_upload(
             break
 
     if errors:
-        _audit(db, user, "upload_rejected", f"{file.filename}: {len(errors)} row errors")
+        _audit(db, user, "upload_rejected", f"{file_name}: {len(errors)} row errors")
         db.commit()
         raise HTTPException(422, {"message": "Some rows did not validate.", "errors": errors})
 
-    # Fingerprint from the canonical form so re-uploads of the same file for
-    # the same department + range are refused. Student IDs are hashed first
-    # so the fingerprint never includes raw campus IDs.
     student_hashes = [
         hash_student_id(r.student_id.strip()) if r.student_id and r.student_id.strip() else ""
         for r in validated
@@ -206,11 +191,10 @@ def create_upload(
         )
     )
     if duplicate:
-        _audit(db, user, "upload_rejected", f"{file.filename}: duplicate of upload {duplicate.id}")
+        _audit(db, user, "upload_rejected", f"{file_name}: duplicate of upload {duplicate.id}")
         db.commit()
         raise HTTPException(409, "This file duplicates an earlier upload for the same department and date range.")
 
-    # Auto-create missing programs within the department (first-occurrence unit wins).
     declared_units: dict[str, str] = {}
     for r in validated:
         name = r.program.strip()
@@ -237,7 +221,7 @@ def create_upload(
     upload = Upload(
         department_id=dept.id,
         uploader_id=user.id,
-        file_name=file.filename or "unnamed",
+        file_name=file_name or "unnamed",
         row_count=len(validated),
         status="accepted",
         start_date=start_dt,
@@ -258,10 +242,34 @@ def create_upload(
             upload_id=upload.id,
         ))
 
-    _audit(db, user, "upload", f"{file.filename}: {len(validated)} rows -> {dept.name}")
+    _audit(db, user, audit_action, f"{file_name}: {len(validated)} rows -> {dept.name}")
     db.commit()
 
     return {"inserted": len(validated), "programs_created": programs_created, "errors": []}
+
+
+@router.post("", dependencies=[Depends(require_browser_header)])
+def create_upload(
+    department_id: int = Form(..., ge=1),
+    mapping: str = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """Accept a mapped file, validate every row, and commit all-or-nothing."""
+    dept = db.get(Department, department_id)
+    if not dept:
+        raise HTTPException(422, "Unknown department.")
+
+    try:
+        mapping_dict = json.loads(mapping)
+        if not isinstance(mapping_dict, dict):
+            raise ValueError("mapping must be an object")
+    except (ValueError, json.JSONDecodeError):
+        raise HTTPException(422, "mapping must be a JSON object of {source_column: target_key}.")
+
+    df = _read_dataframe(file)
+    return ingest_dataframe(db, user, dept, df, mapping_dict, file.filename or "unnamed", audit_action="upload")
 
 
 @router.delete("/{upload_id}", dependencies=[Depends(require_browser_header)])
