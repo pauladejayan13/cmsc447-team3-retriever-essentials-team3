@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from .config import APP_ENV, DATABASE_URL
 from .database import Base, SessionLocal, engine
-from .models import Department, Interaction, MappingProfile, Program, ReminderLog, Story, hash_student_id
+from .models import Department, Interaction, MappingProfile, POPULATION_TAGS, Program, ReminderLog, Story, hash_student_id
 from .schema_upgrades import ensure_columns
 
 DEMO_ADMIN_EMAIL = "admin@bnid.test"
@@ -145,6 +145,9 @@ def run(yes_wipe_shared: bool = False, rows_target: int | None = None) -> None:
                 n = int(random.gauss(per_day, per_day * 0.25) * seasonal_multiplier(day) * scale)
                 for _ in range(max(n, 0)):
                     fake_campus_id = f"ZZ{random.randint(1, FAKE_STUDENT_POOL):05d}"  # e.g. ZZ01234
+                    # SCRUM-256/240: about half of rows carry a non-identifying
+                    # population tag so the Populations page has real numbers.
+                    pop = random.choice(POPULATION_TAGS) if random.random() < 0.45 else None
                     rows.append(Interaction(
                         department_id=dept.id,
                         program_id=prog.id,
@@ -152,6 +155,7 @@ def run(yes_wipe_shared: bool = False, rows_target: int | None = None) -> None:
                         quantity=round(max(random.gauss(avg_qty, avg_qty * 0.3), 0.5), 2),
                         student_hash=hash_student_id(fake_campus_id),   # hashed, never raw
                         source="upload",
+                        population_tag=pop,
                     ))
                 day += timedelta(days=1)
 
@@ -218,6 +222,41 @@ def seed_demo_accounts(db) -> None:
     db.commit()
     # NEVER print the password itself — only the fact that accounts are ready.
     print(f"Demo accounts ready: {DEMO_ADMIN_EMAIL} (admin), {DEMO_CONTRIBUTOR_EMAIL} (contributor, Retriever Essentials).")
+    _seed_demo_stories(db)
+
+
+def _seed_demo_stories(db) -> None:
+    """SCRUM-42/44: a couple of approved stories per service office so the
+    Overview + Department pages have real cards to render."""
+    from .auth import User
+    admin = db.scalar(select(User).where(User.email == DEMO_ADMIN_EMAIL))
+    if not admin or db.scalar(select(Story)) is not None:
+        return
+    samples = [
+        ("Retriever Essentials", "A full cart on a tight week",
+         "A student stopped in during midterms and left with a full cart — produce, pasta, canned proteins, "
+         "and a care pack. They told the volunteer they'd skipped meals three days that week."),
+        ("Retriever Essentials", "From one visit to volunteering",
+         "A student first came in last semester for groceries. This fall they signed up as a weekly volunteer "
+         "and now helps new students find what they need on the shelves."),
+        ("Student Engagement", "A smaller club finds a home",
+         "An affinity organization that used to share meeting rooms secured a dedicated space on the third floor "
+         "this term, and attendance tripled by week four."),
+    ]
+    for dept_name, title, body in samples:
+        dept_id = db.scalar(select(Department.id).where(Department.name == dept_name))
+        if not dept_id:
+            continue
+        s = Story(
+            department_id=dept_id,
+            author_id=admin.id,
+            title=title,
+            body=body,
+            status="approved",
+            reviewed_by=admin.id,
+        )
+        db.add(s)
+    db.commit()
 
 
 if __name__ == "__main__":                     # lets `python -m app.seed` work

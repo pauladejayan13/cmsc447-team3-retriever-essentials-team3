@@ -111,7 +111,22 @@ export const api = {
     csrfJSONBody<AggregateResult>("/interactions/aggregate", "POST", entry),
   createInteraction: (entry: InteractionEntry) =>
     csrfJSONBody<AggregateResult>("/interactions", "POST", entry),
-  listStories: (status?: string) => getJSON<StoryRow[]>("/stories" + (status ? `?status=${status}` : "")),
+  listStories: (status?: string, department_id?: number) => {
+    const p = new URLSearchParams();
+    if (status) p.set("status", status);
+    if (department_id) p.set("department_id", String(department_id));
+    const s = p.toString();
+    return getJSON<StoryRow[]>("/stories" + (s ? `?${s}` : ""));
+  },
+  populationTags: () => getJSON<PopulationTag[]>("/metrics/populations/tags"),
+  populations: (f: { tag?: string; start?: string; end?: string }) => {
+    const p = new URLSearchParams();
+    if (f.tag) p.set("tag", f.tag);
+    if (f.start) p.set("start", f.start);
+    if (f.end) p.set("end", f.end);
+    const s = p.toString();
+    return getJSON<PopulationsResponse>("/metrics/populations" + (s ? `?${s}` : ""));
+  },
   createStory: (draft: StoryDraft) => csrfJSONBody<StoryRow>("/stories", "POST", draft),
   submitStory: (id: number) => csrfJSONBody<StoryRow>(`/stories/${id}/submit`, "POST"),
   approveStory: (id: number) => csrfJSONBody<StoryRow>(`/stories/${id}/approve`, "POST"),
@@ -160,7 +175,7 @@ export type StoryRow = {
   reviewed_at: string | null;
 };
 
-// SCRUM-32: one typed-in interaction. student_id (if any) is hashed on the server.
+// SCRUM-32/256: one typed-in interaction. student_id (if any) is hashed on the server.
 export type InteractionEntry = {
   department_id: number;
   program: string;
@@ -168,9 +183,10 @@ export type InteractionEntry = {
   occurred_on: string;
   quantity: number;
   student_id?: string;
+  population_tag?: string;
 };
 
-// SCRUM-244: one-off aggregate total for a service that isn't tracked per visit.
+// SCRUM-244/256: one-off aggregate total for a service that isn't tracked per visit.
 export type AggregateEntry = {
   department_id: number;
   program: string;
@@ -178,7 +194,21 @@ export type AggregateEntry = {
   occurred_on: string;
   quantity: number;
   note?: string;
+  population_tag?: string;
 };
+
+// SCRUM-240/256 population types.
+export type PopulationTag = { tag: string; label: string };
+export type PopulationDeptRow = { department: string; students: number | string; interactions: number };
+export type PopulationsSummary = { tags: { tag: string; label: string; headcount: number | string; interactions: number }[] };
+export type PopulationDetail = {
+  tag: string;
+  label: string;
+  headcount: number | string;
+  interactions: number;
+  by_department: PopulationDeptRow[];
+};
+export type PopulationsResponse = PopulationsSummary | PopulationDetail;
 export type AggregateResult = { inserted: number; program_created: boolean; program: string; unit: string };
 
 // CSRF-protected JSON request used by state-changing endpoints without a body.
@@ -244,8 +274,14 @@ async function csrfMultipart<T>(path: string, parts: Record<string, string | Fil
     try { detail = (await response.json()).detail; } catch { /* non-JSON body */ }
     if (typeof detail === "string") throw new Error(friendlyError(detail));
     // Our per-row errors come as {message, errors: [{row, field, error}]}.
+    // PII blocks come as {message, pii: [{row, column, kind, sample}]}.
     if (detail && typeof detail === "object" && "message" in (detail as object)) {
-      const d = detail as { message: string; errors?: { row: number; field: string; error: string }[] };
+      const d = detail as { message: string; errors?: { row: number; field: string; error: string }[]; pii?: { row: number; column: string; kind: string; sample: string }[] };
+      if (d.pii && d.pii.length) {
+        const cols = Array.from(new Set(d.pii.map((p) => p.column))).join(", ");
+        const kinds = Array.from(new Set(d.pii.map((p) => p.kind))).join(", ");
+        throw new Error(`${d.message} Columns: ${cols}. Looks like: ${kinds}.`);
+      }
       const first = d.errors?.[0];
       throw new Error(first ? `${d.message} First: row ${first.row} ${first.field} — ${first.error}` : d.message);
     }

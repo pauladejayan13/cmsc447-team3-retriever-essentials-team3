@@ -82,9 +82,33 @@ class Interaction(Base):
     # Nullable so historical/seeded rows stay valid; set for every new upload so
     # SCRUM-253 can delete the rows a bad upload created.
     upload_id: Mapped[int | None] = mapped_column(ForeignKey("uploads.id"), nullable=True, index=True)
+    # SCRUM-256: optional non-identifying population tag ("veteran", "grad", …).
+    # Validated against a fixed list on the way in; never stores a free-text
+    # major or program-of-study string. Powers SCRUM-240 population aggregates.
+    population_tag: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
 
     program: Mapped[Program] = relationship(back_populates="interactions")
+
+
+# SCRUM-256 / SCRUM-240: the only values the server will store for population_tag.
+# Add new tags here; the upload validator and /metrics/populations read this set.
+POPULATION_TAGS: tuple[str, ...] = (
+    "veteran",
+    "grad",
+    "first_gen",
+    "international",
+    "transfer",
+    "commuter",
+)
+POPULATION_LABELS: dict[str, str] = {
+    "veteran": "Veteran students",
+    "grad": "Graduate students",
+    "first_gen": "First-generation students",
+    "international": "International students",
+    "transfer": "Transfer students",
+    "commuter": "Commuter students",
+}
 
 
 class Upload(Base):

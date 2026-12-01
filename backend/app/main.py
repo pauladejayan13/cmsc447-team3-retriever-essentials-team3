@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from . import config, reminders
 from .config import CORS_ORIGINS, ENABLE_DOCS, REMINDERS_ENABLED, SMALL_CELL_THRESHOLD, USD_PER_LB
 from .database import Base, engine, get_db
-from .models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
+from .models import AuditLog, Department, Interaction, POPULATION_LABELS, POPULATION_TAGS, Program, Upload, hash_student_id
 from .auth import User, require_admin, require_department, require_write, router as auth_router, current_user, require_browser_header
 from .admin import router as admin_router
 from .mapping_profiles import router as mapping_profiles_router
@@ -429,6 +429,20 @@ def _get_or_create_program(db: Session, dept: Department, name: str, unit: str) 
     return program, True
 
 
+def _validate_population(tag: str | None) -> str | None:
+    """SCRUM-256: clean + validate an optional demographic tag against the
+    fixed POPULATION_TAGS list. Empty → None; bad value → 422."""
+    if not tag:
+        return None
+    cleaned = tag.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned not in POPULATION_TAGS:
+        allowed = ", ".join(POPULATION_TAGS)
+        raise HTTPException(422, f"Unknown population tag '{tag}'. Allowed: {allowed}.")
+    return cleaned
+
+
 class AggregateEntry(BaseModel):
     """SCRUM-244: an aggregate total a coordinator enters by hand because the
     service isn't tracked per-visit (e.g. 230 attendees at a resource fair)."""
@@ -438,6 +452,7 @@ class AggregateEntry(BaseModel):
     occurred_on: date
     quantity: float = Field(gt=0)
     note: str | None = Field(default=None, max_length=200)
+    population_tag: str | None = Field(default=None, max_length=30)
 
 
 @app.post("/interactions/aggregate", dependencies=[Depends(require_browser_header)])
@@ -453,6 +468,7 @@ def create_aggregate_entry(
     if not dept:
         raise HTTPException(422, "Unknown department.")
     require_department(db, user, dept.id)
+    population = _validate_population(entry.population_tag)
     name = entry.program.strip()
     unit = entry.unit.strip() or "visits"
     program, created = _get_or_create_program(db, dept, name, unit)
@@ -463,8 +479,11 @@ def create_aggregate_entry(
         quantity=entry.quantity,
         student_hash=None,
         source="manual_aggregate",
+        population_tag=population,
     ))
     detail = f"{name} on {entry.occurred_on.isoformat()}: {entry.quantity} {program.unit} -> {dept.name}"
+    if population:
+        detail += f" [pop={population}]"
     if entry.note:
         detail += f" ({entry.note[:80]})"
     db.add(AuditLog(user_id=user.id, action="aggregate_entry", detail=detail[:1000]))
@@ -481,6 +500,7 @@ class InteractionEntry(BaseModel):
     occurred_on: date
     quantity: float = Field(gt=0)
     student_id: str | None = Field(default=None, max_length=50)
+    population_tag: str | None = Field(default=None, max_length=30)
 
 
 @app.post("/interactions", dependencies=[Depends(require_browser_header)])
@@ -498,6 +518,7 @@ def create_interaction_entry(
     if not dept:
         raise HTTPException(422, "Unknown department.")
     require_department(db, user, dept.id)
+    population = _validate_population(entry.population_tag)
     name = entry.program.strip()
     unit = entry.unit.strip() or "visits"
     program, created = _get_or_create_program(db, dept, name, unit)
@@ -509,9 +530,12 @@ def create_interaction_entry(
         quantity=entry.quantity,
         student_hash=hash_student_id(sid) if sid else None,
         source="manual",
+        population_tag=population,
     ))
     # Deliberately no student_id in the audit trail — see NFR-2.
     detail = f"{name} on {entry.occurred_on.isoformat()}: {entry.quantity} {program.unit} -> {dept.name}"
+    if population:
+        detail += f" [pop={population}]"
     db.add(AuditLog(user_id=user.id, action="interaction_entry", detail=detail[:1000]))
     db.commit()
     return {"inserted": 1, "program_created": created, "program": name, "unit": program.unit}
@@ -566,3 +590,87 @@ def metrics_programs(
         }
         for prog, unit, dept, n, q, s in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# SCRUM-240 Populations snapshot — aggregates per population_tag.
+# Powers the Populations page: headcount of distinct (hashed) students in the
+# population, which departments they use, and overall interaction count. Every
+# head-count goes through suppress() so counts < 5 are never exposed.
+# ---------------------------------------------------------------------------
+@app.get("/metrics/populations", dependencies=[Depends(current_user)])
+def metrics_populations(
+    tag: str | None = Query(default=None, max_length=30),
+    start: date | None = Query(default=None),
+    end: date | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """
+    If `tag` is given: full breakdown for that population — headcount, total
+    interactions, and per-department rows (students, interactions).
+    If `tag` is omitted: summary across all configured tags, one row each.
+    Students are counted by distinct student_hash; aggregate rows without a
+    student_hash contribute to the interaction count only (so the pantry's
+    "served 40 meals today" doesn't fake 40 veterans).
+    """
+    if tag is not None:
+        if tag not in POPULATION_TAGS:
+            raise HTTPException(422, f"Unknown population tag '{tag}'. Allowed: {', '.join(POPULATION_TAGS)}.")
+        conds = base_query(None, start, end) + [Interaction.population_tag == tag]
+        headcount, interactions = db.execute(
+            select(
+                func.count(func.distinct(Interaction.student_hash)),
+                func.count(Interaction.id),
+            ).where(*conds)
+        ).one()
+        by_dept_rows = db.execute(
+            select(
+                Department.name,
+                func.count(func.distinct(Interaction.student_hash)),
+                func.count(Interaction.id),
+            )
+            .join(Department, Department.id == Interaction.department_id)
+            .where(*conds)
+            .group_by(Department.name)
+            .order_by(Department.name)
+        ).all()
+        return {
+            "tag": tag,
+            "label": POPULATION_LABELS.get(tag, tag),
+            "headcount": suppress(headcount),
+            "interactions": interactions,
+            "by_department": [
+                {"department": d, "students": suppress(s), "interactions": n}
+                for d, s, n in by_dept_rows
+            ],
+        }
+
+    # No tag → one row per configured tag, for the pop picker summary.
+    conds_base = base_query(None, start, end)
+    rows = db.execute(
+        select(
+            Interaction.population_tag,
+            func.count(func.distinct(Interaction.student_hash)),
+            func.count(Interaction.id),
+        )
+        .where(*conds_base, Interaction.population_tag.is_not(None))
+        .group_by(Interaction.population_tag)
+    ).all()
+    by_tag = {t: (s, n) for t, s, n in rows}
+    return {
+        "tags": [
+            {
+                "tag": t,
+                "label": POPULATION_LABELS.get(t, t),
+                "headcount": suppress(by_tag.get(t, (0, 0))[0]),
+                "interactions": by_tag.get(t, (0, 0))[1],
+            }
+            for t in POPULATION_TAGS
+        ]
+    }
+
+
+@app.get("/metrics/populations/tags", dependencies=[Depends(current_user)])
+def population_tag_list():
+    """Allowed population-tag values + labels, for frontend <select>s."""
+    return [{"tag": t, "label": POPULATION_LABELS.get(t, t)} for t in POPULATION_TAGS]

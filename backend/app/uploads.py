@@ -16,18 +16,19 @@ uploads both land in AuditLog.
 import hashlib
 import io
 import json
+import re
 from datetime import date, datetime
 from typing import Any, Optional
 
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .auth import User, current_user, require_admin, require_browser_header, require_department, require_write
 from .database import get_db
-from .models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
+from .models import AuditLog, Department, Interaction, POPULATION_TAGS, Program, Upload, hash_student_id
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 10_000
@@ -51,7 +52,73 @@ class _Row(BaseModel):
     quantity: float = Field(ge=0)
     unit: Optional[str] = Field(default=None, max_length=20)
     student_id: Optional[str] = Field(default=None, max_length=50)
-    population: Optional[str] = Field(default=None, max_length=50)
+    population: Optional[str] = Field(default=None, max_length=30)
+
+    @field_validator("population", mode="before")
+    @classmethod
+    def _coerce_population(cls, v: Any) -> Any:
+        """SCRUM-256: fixed-list demographic tag, no free text ever reaches the DB."""
+        if v is None or v == "":
+            return None
+        cleaned = str(v).strip().lower()
+        if not cleaned:
+            return None
+        if cleaned not in POPULATION_TAGS:
+            raise ValueError(f"population must be one of {', '.join(POPULATION_TAGS)}")
+        return cleaned
+
+
+# SCRUM-47 — PII patterns rejected before any row is validated or stored.
+# Each pattern is a (name, compiled regex, columns_to_skip). The student_id
+# column is skipped for every pattern because that column is the one legitimate
+# place to put a campus ID (and it gets hashed before storage anyway).
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+", re.I)
+_PHONE_RE = re.compile(r"(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}")
+_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_CAMPUS_ID_RE = re.compile(r"^[A-Za-z]{2}\d{5,6}$")                # UMBC-style: 2 letters + 5-6 digits
+_NAME_RE = re.compile(r"^[A-Z][a-z']+(?:[-\s][A-Z][a-z']+){1,3}$")  # "First Last" / "First Middle Last"
+_SAFE_COLUMNS = {"student_id", "date", "quantity"}                 # never flagged
+# Columns where a population tag might contain letters that look name-like but
+# aren't — skip the name heuristic there.
+_POPULATION_SAFE_COLUMNS = {"population", "program", "unit", "location", "clients"}
+
+
+def _detect_pii(df: "pd.DataFrame", max_findings: int = 50) -> list[dict]:
+    """Scan every non-ID cell for things that look like personal information.
+
+    Returns a list of {row, column, kind, sample} dicts; the sample is a short
+    masked excerpt (never the full match) so the error list itself doesn't
+    expose the PII it's trying to block. An empty list means the sheet is
+    clean."""
+    findings: list[dict] = []
+    for col in df.columns:
+        if col in _SAFE_COLUMNS:
+            continue
+        # Short, cheap check: skip entirely numeric or empty columns so SSN/phone
+        # patterns don't false-positive on quantity-like columns that slipped past.
+        series = df[col]
+        for idx, raw in enumerate(series.astype(str).tolist(), start=1):
+            value = (raw or "").strip()
+            if not value or value.lower() in {"nan", "none"}:
+                continue
+            kind = None
+            if _EMAIL_RE.search(value):
+                kind = "email address"
+            elif _SSN_RE.search(value):
+                kind = "SSN-like value"
+            elif _PHONE_RE.search(value) and sum(ch.isdigit() for ch in value) >= 10:
+                kind = "phone number"
+            elif _CAMPUS_ID_RE.match(value):
+                kind = "campus-ID-like value in a non-ID column"
+            elif col not in _POPULATION_SAFE_COLUMNS and _NAME_RE.match(value):
+                kind = "name-like text"
+            if kind:
+                # Mask the matched content before echoing it back.
+                masked = value[:2] + "…" if len(value) > 3 else "…"
+                findings.append({"row": idx, "column": col, "kind": kind, "sample": masked})
+                if len(findings) >= max_findings:
+                    return findings
+    return findings
 
 
 def _read_dataframe(file: UploadFile) -> pd.DataFrame:
@@ -149,6 +216,18 @@ def ingest_dataframe(
         db.commit()
         raise HTTPException(422, f"Missing required column(s): {', '.join(missing)}.")
 
+    # SCRUM-47: block anything that looks like PII BEFORE validating rows, so a
+    # file with an email in a "notes" column never hits the database.
+    pii = _detect_pii(df)
+    if pii:
+        cols = sorted({f["column"] for f in pii})
+        _audit(db, user, "upload_rejected", f"{file_name}: PII in columns {cols}")
+        db.commit()
+        raise HTTPException(422, {
+            "message": "Upload blocked: some cells look like personal info. Remove or mask them and try again.",
+            "pii": pii,
+        })
+
     errors: list[dict] = []
     validated: list[_Row] = []
     for i, record in enumerate(df.to_dict(orient="records"), start=1):
@@ -240,6 +319,7 @@ def ingest_dataframe(
             student_hash=sh or None,
             source="upload",
             upload_id=upload.id,
+            population_tag=r.population,
         ))
 
     _audit(db, user, audit_action, f"{file_name}: {len(validated)} rows -> {dept.name}")

@@ -7,7 +7,7 @@
 // Pantry visit as "attendees"). New program names keep the free-choice select.
 
 import { useEffect, useMemo, useState } from "react";
-import { api, type AuthUser, type Department, type ProgramTotals } from "../api";
+import { api, type AuthUser, type Department, type PopulationTag, type ProgramTotals } from "../api";
 import { PageHeader, Toast, friendlyError, type ToastState } from "../ui";
 
 export default function RecordEntry({ departments, user }: { departments: Department[]; user: AuthUser }) {
@@ -19,6 +19,9 @@ export default function RecordEntry({ departments, user }: { departments: Depart
   const [occurredOn, setOccurredOn] = useState("");
   const [quantity, setQuantity] = useState("");
   const [studentId, setStudentId] = useState("");
+  const [populationTag, setPopulationTag] = useState("");
+  const [populationOptions, setPopulationOptions] = useState<PopulationTag[]>([]);
+  useEffect(() => { api.populationTags().then(setPopulationOptions).catch(() => setPopulationOptions([])); }, []);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
   const [programs, setPrograms] = useState<ProgramTotals[]>([]);
@@ -59,10 +62,11 @@ export default function RecordEntry({ departments, user }: { departments: Depart
         occurred_on: occurredOn,
         quantity: qtyNum,
         student_id: studentId.trim() || undefined,
+        population_tag: populationTag || undefined,
       });
       const extra = result.program_created ? ` (new program "${result.program}")` : "";
       setToast({ kind: "success", message: `Recorded ${qtyNum.toLocaleString()} ${result.unit} for ${program.trim()}${extra}.` });
-      setProgram(""); setQuantity(""); setStudentId("");
+      setProgram(""); setQuantity(""); setStudentId(""); setPopulationTag("");
     } catch (err) {
       setToast({ kind: "error", message: friendlyError(err) });
     } finally {
@@ -133,6 +137,13 @@ export default function RecordEntry({ departments, user }: { departments: Depart
           <div className="filter">
             <label htmlFor="rec-sid">Campus ID (optional)</label>
             <input id="rec-sid" type="text" maxLength={50} value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="hashed on arrival" />
+          </div>
+          <div className="filter">
+            <label htmlFor="rec-pop">Population (optional)</label>
+            <select id="rec-pop" value={populationTag} onChange={(e) => setPopulationTag(e.target.value)}>
+              <option value="">— none —</option>
+              {populationOptions.map((p) => <option key={p.tag} value={p.tag}>{p.label}</option>)}
+            </select>
           </div>
         </div>
         <div className="upload-footer">

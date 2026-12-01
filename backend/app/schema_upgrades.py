@@ -18,6 +18,7 @@ _REQUIRED: list[tuple[str, str, str]] = [
     ("users", "is_admin", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("users", "role", "VARCHAR(20) NOT NULL DEFAULT 'contributor'"),
     ("interactions", "upload_id", "INTEGER NULL"),
+    ("interactions", "population_tag", "VARCHAR(30) NULL"),
 ]
 
 
@@ -47,6 +48,10 @@ def ensure_columns(engine: Engine) -> list[tuple[str, str]]:
             conn.execute(text(
                 'CREATE INDEX IF NOT EXISTS ix_interactions_dept_occurred '
                 'ON interactions (department_id, occurred_on)'
+            ))
+            conn.execute(text(
+                'CREATE INDEX IF NOT EXISTS ix_interactions_population_tag '
+                'ON interactions (population_tag)'
             ))
         # Backfill: existing is_admin=true users were created before role existed;
         # bring them up so require_role('admin') keeps letting them in.

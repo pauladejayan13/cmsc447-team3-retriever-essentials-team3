@@ -16,11 +16,13 @@ def test_adds_missing_columns_on_sqlite(tmp_path):
     altered = ensure_columns(engine)
     assert ("users", "is_admin") in altered
     assert ("interactions", "upload_id") in altered
+    assert ("interactions", "population_tag") in altered
 
     cols_users = {c["name"] for c in inspect(engine).get_columns("users")}
     cols_inter = {c["name"] for c in inspect(engine).get_columns("interactions")}
     assert "is_admin" in cols_users
     assert "upload_id" in cols_inter
+    assert "population_tag" in cols_inter
 
 
 def test_is_idempotent(tmp_path):
