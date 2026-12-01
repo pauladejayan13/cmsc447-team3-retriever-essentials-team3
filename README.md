@@ -189,12 +189,36 @@ built into the code and checked by tests, not left to good intentions.
   needed, and CI fails if a `.env` is ever committed.
 - **Dependencies stay patched.** `pip-audit`, `bandit` and `npm audit` run on every
   push; a known CVE fails the build.
-- **Not built yet (tracked in JIRA):** department roles (SCRUM-236), upload
-  validation on the server (SCRUM-33), audit log, HTTPS. Until login exists every
-  route is public — it only ever serves aggregate numbers, but it is not ready for
-  real use.
+- **Roles & department scoping (SCRUM-30/236):** every write route goes through
+  one central `require_role(...)` dependency. `admin` (Dean's office) can touch
+  anything; `contributor` can only upload / record / draft / map for the
+  departments listed in their `user_departments` row; `viewer` (leadership)
+  sees read-only aggregates only. 401 with no session, 403 with the wrong role.
+- **Accounts & audit (SCRUM-29/243/46):** admin-only `/admin/users` page
+  creates accounts, changes role or departments, deactivates / reactivates,
+  and issues temp passwords. Every mutation writes an `AuditLog` row; the
+  admin-only audit log page paginates and filters it in plain English, with
+  no raw student IDs.
+- **Not built yet (tracked in JIRA):** UMBC SSO, password recovery, HTTPS.
 
 Never commit `.env` or any real export from a department.
+
+## Roles (SCRUM-30 / SCRUM-236 / SCRUM-29 / SCRUM-243 / SCRUM-46)
+
+Three roles, one central dependency (`auth.require_role`). The seed creates
+one of each on a fresh dev DB:
+
+| Role | Can read | Can write | Can administer |
+|---|---|---|---|
+| **admin**        | everything | everything in every department                | users, roles, uploads, stories, mapping, audit log |
+| **contributor**  | aggregates | uploads / record / story drafts / mapping — *only* in departments they're assigned to via `user_departments` | — |
+| **viewer**       | aggregates | — | — |
+
+Self-signup is off in production and on in development (set
+`ALLOW_SELF_SIGNUP=false` to disable even in dev). Self-signups land as
+`contributor` with zero department assignments until an admin hands them one.
+The Admin sidebar group is hidden entirely for non-admins and the matching
+`/admin/*` routes return 403.
 
 ## SCRUM-28 login
 

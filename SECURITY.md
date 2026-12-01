@@ -22,17 +22,20 @@ Graders and stakeholders: this is the short version; the SRS has the full NFRs.
 | **Attack surface** | The interactive `/docs` page is disabled in production. | `config.ENABLE_DOCS` |
 | **Keep dependencies patched** | `pip-audit`, `bandit` and `npm audit` are run by hand before merging; a CI pipeline is on the backlog. Dependabot alerts + automated security updates are enabled on the GitHub repo. | commit history, GitHub Security tab |
 | **Admin-gated writes (SCRUM-253)** | Deleting uploads and approving/rejecting stories live behind `require_admin`. Every write (manual entry, aggregate, upload, story transition, mapping profile, sheet sync, reminder send, export, delete) writes an `AuditLog` row. | `auth.require_admin`, `stories.py`, `uploads.delete_upload`, `AuditLog` writes throughout |
+| **Role-based access (SCRUM-30 / SCRUM-236)** | Three roles (`admin`, `contributor`, `viewer`) gated by one central `require_role(...)` dependency. Contributors are scoped by `user_departments`; they may only write for departments they're assigned to, enforced on every write route. 401 for no session, 403 for the wrong role / department. | `auth.require_role`, `auth.require_department`, `user_departments` table |
+| **Admin user management + audit (SCRUM-29 / SCRUM-243 / SCRUM-46)** | Admin-only `/admin/users` endpoints create accounts, change role + department, deactivate (which also revokes active sessions) and issue temporary passwords. Every change goes to `AuditLog`. The admin-only audit log page paginates, filters by action / user / date, and translates action codes to plain English — no raw student IDs ever appear on screen. | `app/admin.py`, `pages/Accounts.tsx`, `pages/AuditLog.tsx`, `_ACTION_LABELS` |
+| **Self-signup gated (SCRUM-30)** | `/auth/register` is only honoured when `APP_ENV=development` AND `ALLOW_SELF_SIGNUP=true`. Self-registered accounts land as `contributor` with zero departments, so they can only read aggregates until an admin assigns them. | `auth.register`, `config.ALLOW_SELF_SIGNUP` |
 | **No raw student IDs in audit (NFR-2)** | Audit details for `interaction_entry` and uploads record counts + file names only; the student ID is hashed server-side before anything else and never written to a log line. | `main.create_interaction_entry`, `uploads.ingest_dataframe`, `models.hash_student_id` |
 | **Opt-in integrations off by default (SCRUM-252 / SCRUM-59)** | The reminder scheduler and Google Sheets sync both read flags from `.env`; neither starts or accepts requests until the flag is explicitly `true`. The Sheets fetcher builds the `docs.google.com` URL itself after regex-validating `sheet_id` + `gid` (SSRF defense). | `config.REMINDERS_ENABLED`, `config.SHEETS_SYNC_ENABLED`, `sheets.fetch_sheet_csv` |
 
 ## Still to do (tracked in JIRA)
 
-- **Roles (SCRUM-30/236):** authenticated users currently share read access to all aggregate dashboards. Department authorization, role management, and UMBC SSO remain separate stories.
+- **UMBC SSO:** local dashboard accounts are the only auth today; integrating
+  campus SSO is a separate story.
 - **Uploads (SCRUM-33):** size limit, extension + content-type check, parse with
   pandas in memory (never save the raw file), hash the ID column and drop it
   before anything touches the database, reject columns that look like
   names/emails (FR-6), report row errors without echoing the row's data.
-- **Audit log (FR-11):** who uploaded / exported / changed a role, and when.
 - **HTTPS:** terminate TLS at a reverse proxy (Caddy or nginx) in front of the
   containers; add `Strict-Transport-Security` once HTTPS is on.
 - **Migrations:** switch `create_all` to Alembic so schema changes are reviewed.

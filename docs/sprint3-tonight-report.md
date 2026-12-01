@@ -9,10 +9,58 @@ bottom shows the staged diff.
 | | count |
 |---|---|
 | backend tests before | 77 |
-| backend tests after  | **117** (+40) |
-| frontend `npm run build` | ✓ 579 kB bundle (Vite 8) |
+| backend tests after  | **139** (+62 incl. roles bundle) |
+| frontend `npm run build` | ✓ 595 kB bundle (Vite 8) |
 | Docker `/health` | `{"status":"ok"}` |
 | Docker `users.is_admin` column | present, `boolean not null default false` |
+| Docker `users.role` column | present, `varchar(20) not null default 'contributor'` |
+| `user_departments` table | present, PK `(user_id, department_id)` |
+
+## Roles bundle — SCRUM-30 / SCRUM-236 / SCRUM-29 / SCRUM-243 / SCRUM-46 / SCRUM-38
+
+- **SCRUM-30 (central authz).** `backend/app/auth.py` gets `require_role(*allowed)`
+  as a single FastAPI dependency factory; convenience values
+  `require_admin`, `require_write` (admin+contributor) and `require_any`
+  (all three) wrap it. `_effective_role` honours the legacy `is_admin` flag
+  so pre-roles accounts promote to admin cleanly. Every write route in
+  `main.py`, `uploads.py`, `stories.py`, `mapping_profiles.py` goes through
+  it; 401 without a session, 403 for the wrong role. Backend tests cover
+  every role × route.
+- **SCRUM-236 (department scoping).** New link table `user_departments`
+  (composite PK) and `require_department(db, user, dept_id)` — admins
+  bypass, contributors must be assigned. Every POST / PATCH that writes
+  department-scoped data calls it. `/auth/me` returns the caller's
+  `department_ids`; the frontend filters its department dropdowns
+  (`writable = user.is_admin ? all : filtered`).
+- **SCRUM-29 / SCRUM-243 (Accounts page).** New `app/admin.py` router behind
+  `require_admin`: `GET/POST /admin/users`, `PATCH /admin/users/{id}` for
+  role + departments + active, `POST /admin/users/{id}/reset-password`
+  returns a one-shot 16-char temp. Every change writes `AuditLog`.
+  Deactivation also revokes any live `LoginSessions` for that user.
+  Frontend: `pages/Accounts.tsx` with create form, inline role dropdown,
+  department-checkbox grid, deactivate + reset-password; the temp
+  password is shown once in a `ConfirmDialog` and never persisted. Seed
+  gives `admin@bnid.test = admin` and `contributor@bnid.test = contributor`
+  on Retriever Essentials.
+- **SCRUM-46 (audit log page).** `GET /admin/audit-log` paginates 50 rows
+  at a time, filters by action / user_id / date range, ships an
+  `_ACTION_LABELS` map so the UI shows "User created" not `user_created`.
+  `pages/AuditLog.tsx` renders the filter bar + pagination; no raw
+  student IDs ever appear on screen.
+- **Self-signup flag.** `/auth/register` is only honoured when
+  `APP_ENV=development` AND `ALLOW_SELF_SIGNUP=true`. Self-signups land as
+  `contributor` with zero departments. `.env.example` documents the flag.
+- **SCRUM-38 (CI).** `.github/workflows/ci.yml`: four jobs — `backend` (pytest),
+  `frontend` (tsc + vite build), `audit` (pip-audit strict + `npm audit
+  --audit-level=high`), and `e2e` (docker compose `docker-compose.yml +
+  docker-compose.e2e.yml`, wait for `/health`, run Playwright). No secrets
+  in the workflow; the e2e override forces a throwaway local Postgres so
+  CI can never reach Neon.
+- **Playwright roles spec.** `frontend/e2e/roles.spec.ts` covers: contributor
+  can't see Accounts / Audit log, `/admin/users` 403 for contributors,
+  Record-a-visit only lists the contributor's departments, admin creates +
+  role-changes a user and both actions appear in the audit log in plain
+  English.
 
 ## Step 0 — schema helper + is_admin + create_user --admin
 
