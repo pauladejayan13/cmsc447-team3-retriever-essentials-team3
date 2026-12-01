@@ -9,11 +9,16 @@ bottom shows the staged diff.
 | | count |
 |---|---|
 | backend tests before | 77 |
-| backend tests after  | **139** (+62 incl. roles bundle) |
-| frontend `npm run build` | ✓ 595 kB bundle (Vite 8) |
+| backend tests after  | **171** (+94 across both batches) |
+| frontend `npm run build` | ✓ 604 kB bundle (Vite 8) |
+| Playwright | **33 passed × 3 consecutive runs** (incl. axe scans) |
+| Locust 1-user NFR | aggregated p100 = 260 ms (NFR target < 2 s) |
+| `pip-audit` | no known vulnerabilities |
+| `npm audit --audit-level=high` | 0 high-severity vulnerabilities |
 | Docker `/health` | `{"status":"ok"}` |
 | Docker `users.is_admin` column | present, `boolean not null default false` |
 | Docker `users.role` column | present, `varchar(20) not null default 'contributor'` |
+| Docker `interactions.population_tag` column | present, `varchar(30) null`, indexed |
 | `user_departments` table | present, PK `(user_id, department_id)` |
 
 ## Roles bundle — SCRUM-30 / SCRUM-236 / SCRUM-29 / SCRUM-243 / SCRUM-46 / SCRUM-38
@@ -582,3 +587,54 @@ the suite against an already-up stack.
   change allowed; no data / API / prop changes).
 - `frontend/src/pages/Login.tsx` — removed one jargon line only.
 
+
+## Sprint 3 batch 2 — SCRUM-36 / 44 / 47 / 50 / 51 / 240 / 256
+
+- **SCRUM-256 (demographic field).** Added `interactions.population_tag`
+  (varchar 30 NULL + index) via `schema_upgrades`. Allowed values live in
+  `models.POPULATION_TAGS` (veteran, grad, first_gen, international,
+  transfer, commuter). Record, aggregate and upload all accept an optional
+  tag; the upload row-validator (`uploads._Row.population`) runs the same
+  enum check so a bad CSV cell never reaches the DB. Seed assigns a random
+  tag to ~45 % of demo rows. `RecordEntry.tsx` picks up the list from
+  `GET /metrics/populations/tags` — no hardcoded dropdown.
+- **SCRUM-240 (Populations snapshot).** New `GET /metrics/populations`:
+  omit the tag for a per-tag summary, pass one for the per-department
+  breakdown. Headcount always runs through `suppress()` (< 5 → `"<5"`).
+  `pages/Populations.tsx` is now a live client of this endpoint — the
+  hard-coded mock dataset is gone.
+- **SCRUM-47 (PII detection).** New `uploads._detect_pii` scans every
+  non-ID cell for emails, phone numbers, SSN-like values, campus-ID-like
+  values in non-ID columns, and name-like free text. Hooks before row
+  validation so a PII-tainted sheet never hits the database. Returns
+  `422 {message, pii: [{row, column, kind, sample}]}` with masked samples
+  (the error payload itself never echoes full PII). Audit log records
+  only the offending column names. 9 cases in `tests/test_pii_detection.py`.
+- **SCRUM-44 (approved story cards).** `/stories` gains an optional
+  `department_id` filter so the dashboard can scope the card list to the
+  current view; visibility rules are unchanged (contributors/viewers
+  still only see approved stories + their own drafts). New
+  `components/ApprovedStoryCards.tsx` renders the gold-rail cards on
+  Overview and the new Department page; drafts/pending never reach the
+  component.
+- **SCRUM-36 (department dashboard).** New `pages/Department.tsx` shows
+  the office's own KPIs (lbs/USD/visits for service, attendance for
+  engagement), monthly trend, programs breakdown, and its approved
+  stories, all scoped by a fixed `department_id`. Contributors with an
+  assigned department land on this page instead of Overview.
+- **SCRUM-50 (accessibility pass).** `@axe-core/playwright` as a dev dep;
+  `e2e/axe.spec.ts` walks admin + contributor nav, scans each page
+  against WCAG 2.1 AA + best-practice tags, and fails on serious/critical
+  violations. Fixes on the way: `Kpi` `role="button"` dropped a mismatched
+  `aria-label` (now uses `aria-haspopup="dialog"` so the visible number
+  is the accessible name); sidebar group label lifted from `#6E6E6E` to
+  `#A5A5A5` on the near-black sidebar; `--muted-2` moved from `#9A9A99`
+  (2.8 : 1 on canvas, fails AA) to `#767575` (~ 5.0 : 1).
+- **SCRUM-51 (ZAP baseline).** `scripts/zap-scan.ps1` (POSIX twin in
+  `.sh`) brings the e2e compose stack up, waits for `/health`, runs
+  `zaproxy/zap-stable` against `localhost:5173`, writes
+  `docs/security/zap-baseline.html`, tears down, and exits ≥ 2 on
+  Medium / High findings. Same Neon-guard as the e2e script.
+- **Audits.** `pip-audit -r backend/requirements.txt --strict` and
+  `npm audit --audit-level=high` are both clean right now; the first
+  CI run should be green.
