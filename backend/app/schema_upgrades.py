@@ -21,7 +21,9 @@ _REQUIRED: list[tuple[str, str, str]] = [
 
 
 def ensure_columns(engine: Engine) -> list[tuple[str, str]]:
-    """Add any missing column from _REQUIRED. Returns the pairs it altered."""
+    """Add any missing column from _REQUIRED. Returns the pairs it altered.
+    Also creates the composite index on interactions(department_id, occurred_on)
+    that the /metrics routes depend on, idempotently."""
     inspector = inspect(engine)
     altered: list[tuple[str, str]] = []
     dialect = engine.dialect.name
@@ -40,4 +42,9 @@ def ensure_columns(engine: Engine) -> list[tuple[str, str]]:
             else:
                 conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {column_sql}'))
             altered.append((table, column))
+        if "interactions" in inspector.get_table_names():
+            conn.execute(text(
+                'CREATE INDEX IF NOT EXISTS ix_interactions_dept_occurred '
+                'ON interactions (department_id, occurred_on)'
+            ))
     return altered

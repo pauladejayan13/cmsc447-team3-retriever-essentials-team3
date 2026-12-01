@@ -20,6 +20,9 @@ services:
     # No env_file: the backend reads only the values set below so a stale
     # DATABASE_URL in .env can't leak into an e2e run.
     env_file: []
+    # 2 uvicorn workers — matches the concurrent-user NFR shape. --reload
+    # is incompatible with --workers; drop it for the e2e stack only.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
     environment:
       APP_ENV: development
       DATABASE_URL: postgresql://app:app@db:5432/bnid_e2e

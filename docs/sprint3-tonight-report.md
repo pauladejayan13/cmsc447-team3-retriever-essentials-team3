@@ -475,6 +475,22 @@ Addressed every item from the second-pass list.
 | `docker compose up -d --build` | healthy, no startup errors |
 | `curl http://localhost:8000/health` | `{"status":"ok"}` |
 
+### Final numbers after speed fixes + mobile stabilisation
+
+| | result |
+|---|---|
+| Playwright | **20/20 passed, three runs in a row, retries=0** |
+| backend `pytest` | 128 passed |
+| frontend `npm run build` | clean |
+| Locust 1u × 1m NFR | `/metrics/summary` **p95 360 ms** (was 11 s) — **PASS** |
+| Locust 50u × 1m stress | `/metrics/summary` p95 3.2 s, throughput **29 req/s** (was 6.8) — all 0 % error |
+
+The dashboard NFR (Overview loads under 2 s at one user with a year of
+data) passes by an order of magnitude after three changes landed in the
+"Speed up dashboard metrics" commit: /metrics/trend groups in SQL, the
+summary endpoint's base provenance is computed once per request, and
+interactions carries a composite (department_id, occurred_on) index.
+
 ### Locust load test — dashboard performance NFR
 
 Added `loadtest/locustfile.py`, `loadtest/requirements.txt`,

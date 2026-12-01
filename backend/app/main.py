@@ -249,13 +249,18 @@ def metrics_summary(
 
     interactions, total_quantity, students = row
 
+    # Compute the base provenance once per request; interactions and
+    # total_quantity share the exact same WHERE conditions, so an identical
+    # aggregation query was running twice on the hot path.
+    base_prov = metric_provenance(db, conds)
+
     return {
         "interactions": interactions,
         "total_quantity": round(float(total_quantity), 1),
         "students_served": suppress(students),
         "provenance": {
-            "interactions": metric_provenance(db, conds),
-            "total_quantity": metric_provenance(db, conds),
+            "interactions": base_prov,
+            "total_quantity": base_prov,
             "students_served": (
                 metric_provenance(
                     db,
@@ -290,25 +295,29 @@ def metrics_trend(
 ):
     """
     One point per month for the line chart: {"period": "2026-03", "quantity": 4210.5, "interactions": 640}.
-    Grouping is done in Python (pandas would be the next step) so it works on
-    both SQLite and Postgres without dialect-specific date functions.
+    Grouping lives in SQL — Postgres uses to_char(date_trunc(...)) and SQLite
+    uses strftime — so the whole-table scan + Python aggregate on 50k rows
+    is a single grouped query of ~12 output rows.
     """
     conds = base_query(department_id, start, end)
+    if engine.dialect.name == "postgresql":
+        period = func.to_char(func.date_trunc("month", Interaction.occurred_on), "YYYY-MM")
+    else:
+        period = func.strftime("%Y-%m", Interaction.occurred_on)
     rows = db.execute(
-        select(Interaction.occurred_on, Interaction.quantity).where(*conds)
+        select(
+            period.label("period"),
+            func.coalesce(func.sum(Interaction.quantity), 0.0),
+            func.count(Interaction.id),
+        )
+        .where(*conds)
+        .group_by(period)
+        .order_by(period)
     ).all()
 
-    buckets: dict[str, dict[str, float]] = {}
-    for occurred_on, quantity in rows:
-        key = occurred_on.strftime("%Y-%m")                 # "2026-03"
-        b = buckets.setdefault(key, {"quantity": 0.0, "interactions": 0})
-        b["quantity"] += quantity
-        b["interactions"] += 1
-
-    # Sorted list so the chart's x-axis is in order.
     return [
-        {"period": k, "quantity": round(v["quantity"], 1), "interactions": v["interactions"]}
-        for k, v in sorted(buckets.items())
+        {"period": p, "quantity": round(float(q), 1), "interactions": n}
+        for p, q, n in rows
     ]
 
 

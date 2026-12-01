@@ -16,7 +16,7 @@ import hashlib                                   # SHA-256, the hash algorithm
 import hmac                                      # keyed hashing (hash + secret)
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Date, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import STUDENT_ID_HASH_SALT
@@ -65,6 +65,9 @@ class Interaction(Base):
     """
 
     __tablename__ = "interactions"
+    # Every /metrics route filters on department_id + occurred_on. The composite
+    # lets Postgres and SQLite satisfy both from one index scan.
+    __table_args__ = (Index("ix_interactions_dept_occurred", "department_id", "occurred_on"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
