@@ -12,10 +12,17 @@ from sqlalchemy.orm import sessionmaker, DeclarativeBase  # session factory + mo
 from .config import DATABASE_URL
 
 # SQLite needs one extra flag to allow use from FastAPI's threads; Postgres does not.
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+_is_sqlite = DATABASE_URL.startswith("sqlite")
+connect_args: dict = {"check_same_thread": False} if _is_sqlite else {}
+# Neon's pooled endpoint silently drops idle connections. pool_pre_ping fires a
+# trivial SELECT before each checkout, so the first real query after a nap
+# doesn't fail with "server closed the connection unexpectedly".
+engine_kwargs: dict = {"connect_args": connect_args}
+if not _is_sqlite:
+    engine_kwargs["pool_pre_ping"] = True
 
 # The engine is created once when the app starts and reused for every request.
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+engine = create_engine(DATABASE_URL, **engine_kwargs)
 
 # SessionLocal() gives us a new session bound to that engine.
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)

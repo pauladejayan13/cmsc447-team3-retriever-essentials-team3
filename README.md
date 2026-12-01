@@ -1,15 +1,55 @@
 # Basic Needs Impact Dashboard
 
-CMSC 447 · Fall 2026 · Team 1 · for UMBC Retriever Essentials / Dean of Students
+CMSC 447 · Fall 2026 · Team 3 · for UMBC Retriever Essentials / Dean of Students
 
 Backend: **Python / FastAPI + SQLAlchemy** · Database: **PostgreSQL** (SQLite fallback for laptops) · Frontend: **React + TypeScript (Vite) + Recharts**
 
 One command starts everything, the database is filled with fake data, and the
-dashboard shows three screens: **Overview** (department-aware KPIs, trend,
-comparison, programs table), **Uploads** (drop a CSV, map columns, preview,
-validate) and **Populations** (per-group snapshot). Login is intentionally not
-built yet — see `SECURITY.md`. Every file is commented so you can follow what
-each line does.
+dashboard shows five screens: **Overview** (department-aware KPIs, trend,
+comparison, programs table), **Record** (type in a single visit), **Uploads**
+(drop a CSV, map columns, preview, validate, optional Google Sheets sync for
+admins), **Stories** (coordinators draft, admins approve) and **Populations**
+(per-group snapshot). Login is live — see `SCRUM-28-SETUP.md`. Every file is
+commented so you can follow what each line does.
+
+## Same setup for everyone
+
+The team shares one hosted **Neon** PostgreSQL database. Ask the Scrum Master
+for the connection string (never posted in a public channel) and paste it
+into your local `.env` as `DATABASE_URL=…`. Also paste the shared
+`DEMO_PASSWORD` (same source). Both values are kept out of git.
+
+- With `DATABASE_URL` set, `docker compose up` points the backend at Neon.
+  Nobody runs their own schema — you join whatever's already there.
+- With `DATABASE_URL` empty, the backend falls back to the local docker
+  `db` container (PostgreSQL). Handy for offline / solo work.
+- **Never run the seed on the shared DB unless the team agrees.** `python -m
+  app.seed` refuses by default when `DATABASE_URL` points at a non-local
+  host; you have to pass `--yes-wipe-shared` and the script warns you it
+  erases everyone's data.
+- When seeded in dev, two shared accounts are available: `admin@bnid.test`
+  (admin) and `contributor@bnid.test`. Their password is `DEMO_PASSWORD`
+  from your `.env`.
+- To make yourself admin without touching anyone else's account:
+  `docker compose exec backend python -m app.create_user --admin`
+  (you'll be prompted for the email you already signed in with).
+
+### Local fallback: `scripts/reset-dev.sh` / `.ps1`
+
+Wipe the local docker DB and reseed with fake data in one shot. The script
+refuses to run if `DATABASE_URL` is set to a remote host, so there's no way
+to wipe Neon with it.
+
+```bash
+./scripts/reset-dev.sh           # macOS/Linux/WSL
+pwsh scripts/reset-dev.ps1       # Windows PowerShell
+```
+
+Sprint 3 adds: single-entry interactions (SCRUM-32), student stories with
+admin approval (SCRUM-42/43), reusable column-mapping profiles (SCRUM-255),
+opt-in uploader reminder emails (SCRUM-252, off by default), opt-in Google
+Sheets sync (SCRUM-59, off by default), and a Recharts tutorial in
+`docs/charting.md` (SCRUM-22).
 
 ## Option A — run with Docker (recommended)
 
@@ -75,8 +115,9 @@ cd backend && pytest
 cd frontend && npm run build
 ```
 
-The same tests plus security scans (`pip-audit`, `bandit`, `npm audit`) run
-automatically on every push via GitHub Actions (`.github/workflows/ci.yml`).
+Security scans are run by hand for now: `pip-audit -r backend/requirements.txt`,
+`bandit -r backend/app`, and `cd frontend && npm audit`. (A CI workflow is on
+the backlog; there isn't a `.github/workflows/` directory yet.)
 
 ## Where things are
 

@@ -18,9 +18,12 @@ Graders and stakeholders: this is the short version; the SRS has the full NFRs.
 | **Validate all input** | Query parameters are typed (dates must be dates, ids must be ≥ 1, end ≥ start). Bad input → 422, never a crash or a silent empty answer. | FastAPI `Query(...)` types, `base_query()`, tested in `test_rejects_bad_input` |
 | **No SQL injection** | All queries are SQLAlchemy expressions with bound parameters. We never build SQL from strings. | every route in `main.py` |
 | **No XSS** | React escapes everything it renders; we never use `dangerouslySetInnerHTML`. Uploaded CSV cells are shown as text. | `frontend/src/**` |
-| **Secrets out of git** | `.env` is git-ignored; `.env.example` documents what's needed. CI fails if a `.env` is ever committed. | `.gitignore`, `.env.example`, `.github/workflows/ci.yml` |
+| **Secrets out of git** | `.env` is git-ignored; `.env.example` documents what's needed. Real connection strings and `DEMO_PASSWORD` are shared privately, never in the repo. | `.gitignore`, `.env.example` |
 | **Attack surface** | The interactive `/docs` page is disabled in production. | `config.ENABLE_DOCS` |
-| **Keep dependencies patched** | `pip-audit`, `bandit` and `npm audit` run on every push. A known CVE fails the build. | `.github/workflows/ci.yml` |
+| **Keep dependencies patched** | `pip-audit`, `bandit` and `npm audit` are run by hand before merging; a CI pipeline is on the backlog. Dependabot alerts + automated security updates are enabled on the GitHub repo. | commit history, GitHub Security tab |
+| **Admin-gated writes (SCRUM-253)** | Deleting uploads and approving/rejecting stories live behind `require_admin`. Every write (manual entry, aggregate, upload, story transition, mapping profile, sheet sync, reminder send, export, delete) writes an `AuditLog` row. | `auth.require_admin`, `stories.py`, `uploads.delete_upload`, `AuditLog` writes throughout |
+| **No raw student IDs in audit (NFR-2)** | Audit details for `interaction_entry` and uploads record counts + file names only; the student ID is hashed server-side before anything else and never written to a log line. | `main.create_interaction_entry`, `uploads.ingest_dataframe`, `models.hash_student_id` |
+| **Opt-in integrations off by default (SCRUM-252 / SCRUM-59)** | The reminder scheduler and Google Sheets sync both read flags from `.env`; neither starts or accepts requests until the flag is explicitly `true`. The Sheets fetcher builds the `docs.google.com` URL itself after regex-validating `sheet_id` + `gid` (SSRF defense). | `config.REMINDERS_ENABLED`, `config.SHEETS_SYNC_ENABLED`, `sheets.fetch_sheet_csv` |
 
 ## Still to do (tracked in JIRA)
 
