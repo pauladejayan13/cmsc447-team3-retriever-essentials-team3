@@ -15,7 +15,10 @@ export async function login(page: Page, email: string, password: string = DEMO_P
   await page.getByLabel("Email address").fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: /log in/i }).click();
-  await expect(page.getByRole("button", { name: "Overview" })).toBeVisible();
+  // Dashboard-shell signal: the brand text in the sidebar is present on
+  // every viewport, including 400 px wide where individual nav buttons may
+  // wrap or scroll out of the strict-visible region.
+  await expect(page.getByText("Basic Needs Impact").first()).toBeVisible();
 }
 
 /** Click a top-level nav button (Overview, Record a visit, Uploads, …). */

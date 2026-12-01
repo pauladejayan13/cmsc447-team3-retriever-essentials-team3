@@ -1081,18 +1081,22 @@ button.nav-item { background: none; border: none; width: 100%; text-align: left;
   .app { grid-template-columns: minmax(0, 1fr); }
   .sidebar {
     position: static; height: auto;
-    flex-direction: row; align-items: center; justify-content: space-between;
-    padding: 12px 16px; gap: 12px;
+    padding: 10px 14px;
+    gap: 8px;
     border-right: none; border-bottom: 1px solid #1A1A1A;
+    overflow-x: auto;
   }
   .brand { gap: 8px; }
   .brand-mark { width: 24px; height: 24px; font-size: 11px; }
   .brand-text .org { font-size: 9px; }
   .brand-text .app-name { font-size: 13px; }
-  .side-section-label { display: none; }
+  /* Stack groups tightly; labels + user block hidden; each group's nav wraps
+     horizontally so every button stays reachable at 400 px. */
+  .side-group { gap: 4px; }
+  .side-group + .side-group { margin-top: 4px; }
+  .side-group-label, .sidebar-user, .sidebar-footer { display: none; }
   .nav { flex-direction: row; gap: 4px; flex-wrap: wrap; }
-  .nav-item { padding: 6px 8px; font-size: 12px; }
+  .nav-item { padding: 5px 8px; font-size: 11px; white-space: nowrap; }
   .nav-item.is-active { padding-left: 8px; background: #1C1C1C; }
-  .sidebar-footer { display: none; }
-  .content { padding: 20px 16px 40px; }
+  .content { padding: 16px 12px 40px; }
 }

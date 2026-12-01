@@ -12,13 +12,13 @@ test.describe("auth", () => {
 
   test("admin logs in", async ({ page }) => {
     await login(page, ADMIN_EMAIL);
-    await expect(page.getByText("Admin", { exact: true })).toBeVisible();
+    await expect(page.locator(".role-badge")).toContainText("Admin");
     await expect(page.getByText(ADMIN_EMAIL)).toBeVisible();
   });
 
   test("contributor logs in", async ({ page }) => {
     await login(page, CONTRIBUTOR_EMAIL);
-    await expect(page.getByText("Contributor", { exact: true })).toBeVisible();
+    await expect(page.locator(".role-badge")).toContainText("Contributor");
     await expect(page.getByText(CONTRIBUTOR_EMAIL)).toBeVisible();
   });
 
@@ -41,6 +41,6 @@ test.describe("auth", () => {
   test("logs in with a case-different email", async ({ page }) => {
     // Backend normalises email; login should work with ANY casing.
     await login(page, ADMIN_EMAIL.toUpperCase(), DEMO_PASSWORD);
-    await expect(page.getByText("Admin", { exact: true })).toBeVisible();
+    await expect(page.locator(".role-badge")).toContainText("Admin");
   });
 });

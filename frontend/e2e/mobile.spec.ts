@@ -11,8 +11,12 @@ test.describe("mobile 400x800", () => {
   test("every page loads with no horizontal scroll", async ({ page }) => {
     await login(page, ADMIN_EMAIL);
     for (const navLabel of pagesToCheck) {
-      await goTo(page, navLabel);
-      // Give the reveal animations a beat to settle before measuring.
+      // At 400 px the sidebar lives at the top of the document; after the
+      // fresh-login reveal + per-page remount, the viewport may be scrolled
+      // past it. Grab the nav button, scroll it into view, then click.
+      const btn = page.getByRole("button", { name: navLabel, exact: true });
+      await btn.scrollIntoViewIfNeeded();
+      await btn.click();
       await page.waitForTimeout(300);
       const overflow = await page.evaluate(() => {
         const el = document.scrollingElement || document.documentElement;

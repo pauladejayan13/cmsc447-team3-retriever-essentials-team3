@@ -4,7 +4,7 @@ import { ADMIN_EMAIL, CONTRIBUTOR_EMAIL, goTo, login, logout, uniqueSuffix } fro
 async function startDraft(page, title: string, body: string) {
   await page.getByLabel("Department").selectOption({ index: 1 });
   await page.getByLabel("Title").fill(title);
-  await page.getByLabel("Story").fill(body);
+  await page.getByRole("textbox", { name: "Story" }).fill(body);
 }
 
 test.describe("stories (SCRUM-42/43)", () => {
