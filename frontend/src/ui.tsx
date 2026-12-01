@@ -1,11 +1,11 @@
 // ui.tsx — small shared pieces (KPI block, empty state, icons) used by every page.
 // Pulled out of App.tsx so Overview, Uploads and Populations can all use them.
-
+import type { ProvenanceEntry } from "./api";
 import type { ReactNode } from "react";
 
 /** One KPI block.  Shows a shimmer while loading and "—" when there is no value. */
 export function Kpi({
-  icon, label, value, hint, loading, suppressBadge, prefix, suffix,
+  icon, label, value, hint, loading, suppressBadge, prefix, suffix, provenance,
 }: {
   icon?: ReactNode;
   label: string;
@@ -15,12 +15,42 @@ export function Kpi({
   suppressBadge?: boolean;   // show the "<5 suppressed" tag when the API returns "<5"
   prefix?: string;           // e.g. "$"
   suffix?: string;           // e.g. " lbs"
+  provenance?: ProvenanceEntry[];
 }) {
   const suppressed = typeof value === "string" && value.startsWith("<");
+  const provenanceText =
+  suppressed || loading || value === undefined || !provenance
+    ? undefined
+    : provenance.length === 0
+      ? "Data sources unavailable or withheld for privacy"
+      : provenance.map((entry) =>
+          `${entry.department} — Latest upload: ${
+            entry.latest_upload
+              ? entry.latest_upload.slice(0, 10)
+              : "No recorded upload"
+          }`
+        ).join("\n");
   return (
     <div className="kpi">
       <div className="kpi-label">{icon}{label}</div>
-      <div className="kpi-value">
+      <div
+  className="kpi-value"
+  title={provenanceText}
+  tabIndex={provenanceText ? 0 : undefined}
+  aria-label={provenanceText ? `${label}: ${value}. ${provenanceText}` : undefined}
+  onClick={() => {
+    if (provenanceText) {
+      window.alert(provenanceText);
+    }
+  }}
+  onKeyDown={(event) => {
+    if (provenanceText && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      window.alert(provenanceText);
+    }
+  }}
+  style={{ cursor: provenanceText ? "pointer" : undefined }}
+>
         {loading ? (
           <span className="skeleton num" aria-hidden />
         ) : value === undefined ? (
