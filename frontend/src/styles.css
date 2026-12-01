@@ -598,7 +598,9 @@ h1.page-title {
 @keyframes reveal {
   to { opacity: 1; transform: translateY(0); }
 }
-@media (prefers-reduced-motion: reduce) {
+@media (prefers-reduced-motion: reduce), (max-width: 400px) {
+  /* Also kill the reveal on mobile — the fresh-mount scroll it causes puts
+     the sidebar off-screen at 400 px. */
   .reveal { animation: none; opacity: 1; transform: none; }
   .sidebar-footer .dot, .pill .dot { animation: none; }
 }
@@ -609,7 +611,10 @@ h1.page-title {
 }
 @media (max-width: 780px) {
   .app { grid-template-columns: minmax(0, 1fr); }
-  .side-section-label, .nav, .sidebar-footer { display: none; }
+  /* .nav stays visible — it carries the grouped nav the Sprint-3 sidebar
+     rewrite introduced. .side-section-label was renamed to .side-group-label;
+     the old selector is kept here harmlessly for any external theme. */
+  .side-section-label, .sidebar-footer { display: none; }
   .brand { flex: 1; }
   .content { padding: 24px 20px 40px; }
   .kpis { grid-template-columns: 1fr; }
@@ -1099,4 +1104,9 @@ button.nav-item { background: none; border: none; width: 100%; text-align: left;
   .nav-item { padding: 5px 8px; font-size: 11px; white-space: nowrap; }
   .nav-item.is-active { padding-left: 8px; background: #1C1C1C; }
   .content { padding: 16px 12px 40px; }
+  /* Panels and tables can't push the page wider than the viewport. Tables
+     become horizontally scrollable inside their panel. */
+  .panel { max-width: 100%; overflow-x: hidden; }
+  .data-table { display: block; overflow-x: auto; white-space: nowrap; max-width: 100%; }
+  .filters, .mapping, .upload-footer, .upload-grid { max-width: 100%; }
 }

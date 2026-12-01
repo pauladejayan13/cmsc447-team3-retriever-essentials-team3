@@ -15,10 +15,11 @@ export async function login(page: Page, email: string, password: string = DEMO_P
   await page.getByLabel("Email address").fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: /log in/i }).click();
-  // Dashboard-shell signal: the brand text in the sidebar is present on
-  // every viewport, including 400 px wide where individual nav buttons may
-  // wrap or scroll out of the strict-visible region.
-  await expect(page.getByText("Basic Needs Impact").first()).toBeVisible();
+  // Dashboard-shell signal: the <aside class="sidebar"> only renders when the
+  // user is signed in. "Basic Needs Impact" also appears on the login page's
+  // eyebrow (case-insensitive substring match), so we need a dashboard-only
+  // element.
+  await expect(page.locator("aside.sidebar")).toBeVisible();
 }
 
 /** Click a top-level nav button (Overview, Record a visit, Uploads, …). */

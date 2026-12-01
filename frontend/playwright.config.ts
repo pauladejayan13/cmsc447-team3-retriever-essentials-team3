@@ -8,7 +8,7 @@ export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,         // Tests share the e2e DB; serial keeps results stable.
   workers: 1,
-  retries: 1,                    // One retry absorbs the occasional slow /auth/login.
+  retries: 0,                    // Strict mode — every test must pass on the first try.
   reporter: [["list"]],
   timeout: 30_000,
   expect: { timeout: 10_000 },

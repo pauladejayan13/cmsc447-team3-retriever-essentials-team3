@@ -87,6 +87,10 @@ function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () =>
     api.departments().then(setDepartments).catch((e) => setError(String(e)));
   }, []);
 
+  // Scroll to top on page change so the sidebar stays reachable at mobile
+  // widths (at <=400 px the sidebar lives at the top of the document).
+  useEffect(() => { window.scrollTo(0, 0); }, [page]);
+
   return (
     <div className="app">
       <Sidebar page={page} onNavigate={setPage} user={user} logout={logout} loggingOut={loggingOut} />

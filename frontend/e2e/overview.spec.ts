@@ -34,21 +34,21 @@ test.describe("overview", () => {
   });
 
   test("department filter changes the numbers", async ({ page }) => {
-    // Interactions is always a numeric KPI (not subject to "<5" suppression)
-    // and never changes its label across the service/engagement/all layouts
-    // in the first position, so it's the most stable pivot for this assertion.
     const kpiValue = page.locator(".kpi", { hasText: "Interactions" }).locator(".kpi-value").first();
     await expect(kpiValue).not.toBeEmpty();
     const before = (await kpiValue.textContent())?.trim();
     const deptSelect = page.getByLabel("Department");
     const options = await deptSelect.locator("option").allTextContents();
     const first = options.find((o) => o && !/^all /i.test(o)) ?? options[1];
+    // Wait for the server to answer the filtered /metrics/summary before
+    // asserting the KPI changed — no arbitrary timeouts.
+    const filteredSummary = page.waitForResponse(
+      (r) => r.url().includes("/metrics/summary?") && r.url().includes("department_id=") && r.status() === 200,
+    );
     await deptSelect.selectOption({ label: first });
-    await expect(async () => {
-      await expect(kpiValue).not.toBeEmpty();
-      const after = (await kpiValue.textContent())?.trim();
-      expect(after).not.toBe(before);
-    }).toPass({ timeout: 10_000 });
+    await filteredSummary;
+    const after = (await kpiValue.textContent())?.trim();
+    expect(after).not.toBe(before);
   });
 
   test("Export CSV downloads a CSV with the right header row", async ({ page }) => {
