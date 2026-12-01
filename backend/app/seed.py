@@ -9,11 +9,25 @@ Nothing here is real: the student IDs are made-up numbers and are hashed
 before they are stored, exactly like real uploads will be.
 """
 
+import os
 import random
+import sys
 from datetime import date, timedelta
+from urllib.parse import urlparse
 
+from sqlalchemy import select
+
+from .config import APP_ENV, DATABASE_URL
 from .database import Base, SessionLocal, engine
-from .models import Department, Interaction, Program, hash_student_id
+from .models import Department, Interaction, MappingProfile, Program, ReminderLog, Story, hash_student_id
+from .schema_upgrades import ensure_columns
+
+DEMO_ADMIN_EMAIL = "admin@bnid.test"
+DEMO_CONTRIBUTOR_EMAIL = "contributor@bnid.test"
+
+# Any host not in this set is treated as a shared / remote database that other
+# teammates are reading from. Wiping it should take an explicit flag.
+_LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1", "db"}
 
 # ---------------------------------------------------------------------------
 # What the fake portfolio looks like.  Numbers are loosely based on what
@@ -61,13 +75,47 @@ def seasonal_multiplier(d: date) -> float:
     return 0.7                                 # May (end of spring)
 
 
-def run() -> None:
-    """Create tables if missing, clear old rows, insert fresh fake rows."""
+def _is_remote_database() -> bool:
+    """SQLite and the localhost / `db` hosts are safe to wipe without warning.
+    Anything else (Neon, RDS, a teammate's forwarded port) is treated as shared."""
+    if DATABASE_URL.startswith("sqlite"):
+        return False
+    try:
+        host = (urlparse(DATABASE_URL).hostname or "").lower()
+    except ValueError:
+        return True   # unparseable → err on the side of "shared", caller must flag
+    return host not in _LOCAL_HOSTS
+
+
+def run(yes_wipe_shared: bool = False) -> None:
+    """Create tables if missing, clear old rows, insert fresh fake rows.
+
+    Refuses to wipe a shared / remote database (Neon, RDS, teammate's port)
+    unless ``yes_wipe_shared=True`` is passed. The CLI accepts the same choice
+    via ``--yes-wipe-shared``.
+    """
+    if _is_remote_database() and not yes_wipe_shared:
+        host = urlparse(DATABASE_URL).hostname or "<unknown>"
+        raise SystemExit(
+            f"Refusing to wipe {host}: DATABASE_URL points at a non-local database "
+            "that the rest of the team may be reading from. Re-run with "
+            "`--yes-wipe-shared` if you really mean to erase everyone's data."
+        )
+    if _is_remote_database():
+        host = urlparse(DATABASE_URL).hostname or "<unknown>"
+        print(f"WARNING: wiping shared database at {host} — this erases EVERYONE'S data.")
+
     Base.metadata.create_all(bind=engine)      # CREATE TABLE ... IF NOT EXISTS for every model
+    ensure_columns(engine)                     # backfill columns added since the tables were first created
     db = SessionLocal()
     random.seed(447)                           # same fake data every run → charts are reproducible
 
-    # Wipe in child→parent order so foreign keys don't complain.
+    # Wipe in child→parent order so foreign keys don't complain. The Sprint-3
+    # tables (Story / MappingProfile / ReminderLog) all reference departments,
+    # so they clear first.
+    db.query(Story).delete()
+    db.query(MappingProfile).delete()
+    db.query(ReminderLog).delete()
     db.query(Interaction).delete()
     db.query(Program).delete()
     db.query(Department).delete()
@@ -100,11 +148,54 @@ def run() -> None:
                     ))
                 day += timedelta(days=1)
 
-    db.bulk_save_objects(rows)                 # one big INSERT instead of thousands
-    db.commit()
+    # One giant INSERT blows past Neon's pooled-endpoint packet size; batch it.
+    BATCH = 500
+    for i in range(0, len(rows), BATCH):
+        db.bulk_save_objects(rows[i:i + BATCH])
+        db.commit()
     print(f"Seeded {len(DEPARTMENTS)} departments and {len(rows):,} interactions.")
+    seed_demo_accounts(db)
     db.close()
 
 
+def seed_demo_accounts(db) -> None:
+    """Create the two demo accounts everyone shares in development.
+
+    Guard rails:
+      - Refuses when APP_ENV != "development" so prod databases stay clean.
+      - Needs DEMO_PASSWORD (12+ chars) in the environment; if it's missing
+        the function skips silently and prints how to set it. The password
+        itself is NEVER printed, echoed, or stored in plaintext.
+      - If the accounts already exist, their password is reset and the admin
+        flag is forced back to the expected value (admin for admin@bnid.test,
+        non-admin for contributor@bnid.test).
+    """
+    from .auth import User, hasher  # local import; keeps seed importable without full app wiring
+
+    if APP_ENV != "development":
+        raise SystemExit(
+            f"Refusing to seed demo accounts: APP_ENV={APP_ENV!r} (must be 'development')."
+        )
+    password = os.environ.get("DEMO_PASSWORD", "")
+    if not password:
+        print("DEMO_PASSWORD not set — skipping demo accounts. Set it in .env (12+ chars) to create admin@bnid.test and contributor@bnid.test.")
+        return
+    if not 12 <= len(password) <= 128:
+        print("DEMO_PASSWORD must be 12-128 characters — skipping demo accounts.")
+        return
+
+    for email, is_admin in [(DEMO_ADMIN_EMAIL, True), (DEMO_CONTRIBUTOR_EMAIL, False)]:
+        existing = db.scalar(select(User).where(User.email == email))
+        if existing:
+            existing.password_hash = hasher.hash(password)
+            existing.is_admin = is_admin
+            existing.is_active = True
+        else:
+            db.add(User(email=email, password_hash=hasher.hash(password), is_admin=is_admin))
+    db.commit()
+    # NEVER print the password itself — only the fact that accounts are ready.
+    print(f"Demo accounts ready: {DEMO_ADMIN_EMAIL} (admin), {DEMO_CONTRIBUTOR_EMAIL}.")
+
+
 if __name__ == "__main__":                     # lets `python -m app.seed` work
-    run()
+    run(yes_wipe_shared="--yes-wipe-shared" in sys.argv[1:])

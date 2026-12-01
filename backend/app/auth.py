@@ -12,7 +12,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError, InvalidHashError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, delete, select
+from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, delete, false, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .config import APP_ENV
@@ -35,7 +35,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     # shortcut: minimal admin flag for SCRUM-253. Replace with the role model in SCRUM-236.
-    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class LoginSession(Base):

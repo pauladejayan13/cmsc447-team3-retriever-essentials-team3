@@ -18,7 +18,10 @@ Login routes live in auth.py (SCRUM-28). Uploads, stories and audit follow later
 
 import csv
 import io
-from datetime import date
+import logging
+import threading
+from contextlib import asynccontextmanager
+from datetime import date, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,15 +30,46 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .config import CORS_ORIGINS, ENABLE_DOCS, SMALL_CELL_THRESHOLD, USD_PER_LB
+from . import config, reminders
+from .config import CORS_ORIGINS, ENABLE_DOCS, REMINDERS_ENABLED, SMALL_CELL_THRESHOLD, USD_PER_LB
 from .database import Base, engine, get_db
-from .models import AuditLog, Department, Interaction, Program
-from .auth import User, router as auth_router, current_user, require_browser_header
+from .models import AuditLog, Department, Interaction, Program, hash_student_id
+from .auth import User, require_admin, router as auth_router, current_user, require_browser_header
+from .mapping_profiles import router as mapping_profiles_router
+from .schema_upgrades import ensure_columns
+from .sheets import router as sheets_router
+from .stories import router as stories_router
 from .uploads import router as uploads_router
 
 # Create tables on startup if they don't exist yet (fine for a skeleton;
 # Sprint 2 should switch to Alembic migrations so schema changes are tracked).
 Base.metadata.create_all(bind=engine)
+# Backfill columns added after a table was first created (e.g. users.is_admin).
+ensure_columns(engine)
+
+# Daemon thread + shutdown flag for SCRUM-252 reminders. Kept at module scope
+# so the lifespan handler can start it on startup and signal it on shutdown.
+_reminder_stop = threading.Event()
+_reminder_thread: threading.Thread | None = None
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    global _reminder_thread
+    if REMINDERS_ENABLED:
+        _reminder_stop.clear()
+        _reminder_thread = threading.Thread(
+            target=reminders._run_scheduler, args=(_reminder_stop,), name="reminders", daemon=True,
+        )
+        _reminder_thread.start()
+        logging.getLogger(__name__).info("reminder scheduler started")
+    try:
+        yield
+    finally:
+        _reminder_stop.set()
+        if _reminder_thread and _reminder_thread.is_alive():
+            _reminder_thread.join(timeout=1.0)
+
 
 app = FastAPI(
     title="Basic Needs Impact Dashboard API",
@@ -44,10 +78,14 @@ app = FastAPI(
     docs_url="/docs" if ENABLE_DOCS else None,
     redoc_url="/redoc" if ENABLE_DOCS else None,
     openapi_url="/openapi.json" if ENABLE_DOCS else None,
+    lifespan=_lifespan,
 )
 
 app.include_router(auth_router)
 app.include_router(uploads_router)
+app.include_router(stories_router)
+app.include_router(mapping_profiles_router)
+app.include_router(sheets_router)
 
 # CORS = "which websites may call me".  Without this the browser blocks the
 # React app (port 5173) from talking to the API (port 8000).
@@ -124,6 +162,26 @@ def base_query(dept_id: int | None, start: date | None, end: date | None):
 # ---------------------------------------------------------------------------
 # routes
 # ---------------------------------------------------------------------------
+@app.post("/reminders/run", dependencies=[Depends(require_browser_header)])
+def run_reminders(
+    dry_run: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> dict:
+    """SCRUM-252: fire the reminder sweep by hand. Useful for testing the
+    SMTP settings and for a one-off nudge outside the daily cadence."""
+    backend = reminders._backend_from_config()
+    due = reminders.send_reminders(db, datetime.utcnow(), backend, dry_run=dry_run)
+    return {
+        "dry_run": dry_run,
+        "count": len(due),
+        "due": [
+            {"department": r.department_name, "uploader": r.user_email, "last_upload_at": r.last_upload_at.isoformat() if r.last_upload_at else None}
+            for r in due
+        ],
+    }
+
+
 @app.get("/health")
 def health():
     """Docker and the CI pipeline call this to check the API started."""
@@ -289,6 +347,21 @@ def export_csv(
     )
 
 
+def _get_or_create_program(db: Session, dept: Department, name: str, unit: str) -> tuple[Program, bool]:
+    """Look up a program inside a department, creating it on first sight.
+    Shared by the manual single-entry (SCRUM-32) and aggregate (SCRUM-244)
+    routes so both sides stay consistent."""
+    program = db.scalar(
+        select(Program).where(Program.department_id == dept.id, Program.name == name)
+    )
+    if program:
+        return program, False
+    program = Program(department_id=dept.id, name=name, unit=unit or "visits")
+    db.add(program)
+    db.flush()
+    return program, True
+
+
 class AggregateEntry(BaseModel):
     """SCRUM-244: an aggregate total a coordinator enters by hand because the
     service isn't tracked per-visit (e.g. 230 attendees at a resource fair)."""
@@ -314,15 +387,7 @@ def create_aggregate_entry(
         raise HTTPException(422, "Unknown department.")
     name = entry.program.strip()
     unit = entry.unit.strip() or "visits"
-    program = db.scalar(
-        select(Program).where(Program.department_id == dept.id, Program.name == name)
-    )
-    created = False
-    if not program:
-        program = Program(department_id=dept.id, name=name, unit=unit)
-        db.add(program)
-        db.flush()
-        created = True
+    program, created = _get_or_create_program(db, dept, name, unit)
     db.add(Interaction(
         department_id=dept.id,
         program_id=program.id,
@@ -335,6 +400,50 @@ def create_aggregate_entry(
     if entry.note:
         detail += f" ({entry.note[:80]})"
     db.add(AuditLog(user_id=user.id, action="aggregate_entry", detail=detail[:1000]))
+    db.commit()
+    return {"inserted": 1, "program_created": created, "program": name, "unit": program.unit}
+
+
+class InteractionEntry(BaseModel):
+    """SCRUM-32: a single service interaction entered by hand (one visit, one
+    check-in). Optional student_id is hashed server-side."""
+    department_id: int = Field(ge=1)
+    program: str = Field(min_length=1, max_length=120)
+    unit: str = Field(default="visits", min_length=1, max_length=20)
+    occurred_on: date
+    quantity: float = Field(gt=0)
+    student_id: str | None = Field(default=None, max_length=50)
+
+
+@app.post("/interactions", dependencies=[Depends(require_browser_header)])
+def create_interaction_entry(
+    entry: InteractionEntry,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    """One typed-in interaction. Student IDs are hashed via models.hash_student_id
+    before touching the database; the audit row never includes the raw ID."""
+    # Occurred_on must be today or earlier; "tomorrow's pantry visit" is a typo.
+    if entry.occurred_on > date.today():
+        raise HTTPException(422, "occurred_on cannot be in the future.")
+    dept = db.get(Department, entry.department_id)
+    if not dept:
+        raise HTTPException(422, "Unknown department.")
+    name = entry.program.strip()
+    unit = entry.unit.strip() or "visits"
+    program, created = _get_or_create_program(db, dept, name, unit)
+    sid = (entry.student_id or "").strip()
+    db.add(Interaction(
+        department_id=dept.id,
+        program_id=program.id,
+        occurred_on=entry.occurred_on,
+        quantity=entry.quantity,
+        student_hash=hash_student_id(sid) if sid else None,
+        source="manual",
+    ))
+    # Deliberately no student_id in the audit trail — see NFR-2.
+    detail = f"{name} on {entry.occurred_on.isoformat()}: {entry.quantity} {program.unit} -> {dept.name}"
+    db.add(AuditLog(user_id=user.id, action="interaction_entry", detail=detail[:1000]))
     db.commit()
     return {"inserted": 1, "program_created": created, "program": name, "unit": program.unit}
 
