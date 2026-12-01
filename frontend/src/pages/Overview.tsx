@@ -14,15 +14,7 @@ import {
 } from "recharts";
 import { api, Department, DepartmentTotals, Filters, ProgramTotals, Summary, TrendPoint } from "../api";
 import { EmptyState, Icon, Kpi, PageHeader } from "../ui";
-
-
-const PROGRAM_COLORS = [
-  "#FDB515", "#333333", "#527DA5",
-  "#629B78", "#9467BD", "#D97706",
-];
-const GOLD = "#FDB515";
-const INK = "#0A0A0A";
-const INK_DIM = "#D4D4D4";
+import { CATEGORICAL, COLORS, formatMonthTick, gridProps, niceTicks, tooltipCursor, xAxisProps, yAxisProps } from "../chartTheme";
 
 export default function Overview({ departments }: { departments: Department[] }) {
   const [filters, setFilters] = useState<Filters>({});
@@ -131,7 +123,7 @@ export default function Overview({ departments }: { departments: Department[] })
           <>
             <Kpi icon={<Icon.Pulse />} label="Interactions" value={summary?.interactions} hint="Total student touch-points in range" loading={loading} />
             <Kpi icon={<Icon.Box />} label="Food distributed" value={lbs} suffix=" lbs" hint={items ? `+ ${Math.round(items).toLocaleString()} clothing items` : "Across all pantry programs"} loading={loading} />
-            <Kpi icon={<Icon.User />} label="Students served" value={summary?.students_served} hint="Distinct hashed IDs, all departments" loading={loading} suppressBadge />
+            <Kpi icon={<Icon.User />} label="Students served" value={summary?.students_served} hint="Unique students, all departments" loading={loading} suppressBadge />
           </>
         )}
       </section>
@@ -151,13 +143,15 @@ export default function Overview({ departments }: { departments: Department[] })
           ) : (
             <ResponsiveContainer width="100%" height={260}>
               <LineChart data={trend} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="2 4" vertical={false} />
-                <XAxis dataKey="period" tickLine={false} axisLine={false} />
-                <YAxis tickLine={false} axisLine={false} width={52} tickFormatter={(v: number) => v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)} />
-                <Tooltip cursor={{ stroke: INK, strokeOpacity: 0.15, strokeWidth: 1 }} />
-                <Line type="monotone" dataKey="interactions" stroke={GOLD} strokeWidth={2}
-                      dot={{ r: 3, stroke: GOLD, strokeWidth: 2, fill: "#fff" }}
-                      activeDot={{ r: 5, stroke: INK, strokeWidth: 2, fill: GOLD }} name="Interactions" />
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="period" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: COLORS.axisInk }}
+                       tickFormatter={formatMonthTick}
+                       interval={trend.length > 10 ? 1 : 0} />
+                <YAxis {...yAxisProps} ticks={niceTicks(Math.max(...trend.map(t => t.interactions || 0)))} />
+                <Tooltip cursor={tooltipCursor.line} />
+                <Line type="monotone" dataKey="interactions" stroke={COLORS.gold} strokeWidth={2}
+                      dot={{ r: 3, stroke: COLORS.gold, strokeWidth: 2, fill: "#fff" }}
+                      activeDot={{ r: 5, stroke: COLORS.ink, strokeWidth: 2, fill: COLORS.gold }} name="Interactions" />
               </LineChart>
             </ResponsiveContainer>
           )}
@@ -172,18 +166,18 @@ export default function Overview({ departments }: { departments: Department[] })
             <span className="panel-legend"><span className="legend-swatch ink" /> Interactions</span>
           </div>
           {loading ? <div className="skeleton block" aria-hidden /> : byDept.length === 0 ? (
-            <EmptyState title="No departments to compare yet" hint="Load fake data with `py -m app.seed`." />
+            <EmptyState title="No departments to compare yet" hint="Widen the date filter or load more data." />
           ) : (
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={byDept} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="2 4" vertical={false} />
-                <XAxis dataKey="department" tickLine={false} axisLine={false} />
-                <YAxis tickLine={false} axisLine={false} width={52} tickFormatter={(v: number) => v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)} />
-                <Tooltip cursor={{ fill: "rgba(10,10,10,0.04)" }} />
+            <ResponsiveContainer width="100%" height={300}>
+              <BarChart data={byDept} margin={{ top: 8, right: 12, left: 0, bottom: 12 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="department" {...xAxisProps} />
+                <YAxis {...yAxisProps} ticks={niceTicks(Math.max(...byDept.map(d => d.interactions || 0)))} />
+                <Tooltip cursor={tooltipCursor.bar} />
                 <Bar dataKey="interactions" radius={[4, 4, 0, 0]} name="Interactions">
                   {/* One <Cell> per bar lets us dim everything except the selected department. */}
                   {byDept.map((d) => (
-                    <Cell key={d.department} fill={!selectedDept || d.department === selectedDept.name ? INK : INK_DIM} />
+                    <Cell key={d.department} fill={!selectedDept || d.department === selectedDept.name ? COLORS.ink : COLORS.dim} />
                   ))}
                 </Bar>
               </BarChart>
@@ -191,65 +185,47 @@ export default function Overview({ departments }: { departments: Department[] })
           )}
         </div>
       </section>
-            {/* SCRUM-135: Office/program comparison */}
-      <section className="panel reveal"
-        style={{ marginTop: 20, minWidth: 0 }}>
+      {/* Office / Program comparison (SCRUM-135, Joshua). Palette comes from
+          the shared chartTheme so every chart on the page tells the same
+          colour story — gold anchors the first series, ink anchors the
+          second, the rest are muted earth tones (slate / clay / moss /
+          dusty rose / lavender) that don't fight the brand. */}
+      <section className="panel reveal" style={{ marginTop: 20, minWidth: 0 }}>
         <div className="panel-head">
           <div>
-            <h2 className="panel-title">
-              Office/Program Comparison
-            </h2>
-            <p className="panel-sub">
-              Student interactions by department and program.
-            </p>
+            <h2 className="panel-title">Office &amp; program comparison</h2>
+            <p className="panel-sub">Student interactions by department and program in the selected range.</p>
           </div>
         </div>
 
         {loading ? (
           <div className="skeleton block" aria-hidden />
         ) : comparisonData.length === 0 ? (
-          <EmptyState
-            title="No programs to compare"
-            hint="Try adjusting the filters."
-          />
+          <EmptyState title="No programs to compare" hint="Widen the date filter or pick a different department." />
         ) : (
           <>
-            <ResponsiveContainer width="100%" height={320}>
-              <BarChart data={comparisonData}
-                margin={{ top: 8, right: 12, left: 0, bottom: 20 }}>
-                <CartesianGrid strokeDasharray="2 4"
-                  vertical={false} />
-                <XAxis dataKey="department" />
-                <YAxis allowDecimals={false} />
-                <Tooltip />
+            <ResponsiveContainer width="100%" height={340}>
+              <BarChart data={comparisonData} margin={{ top: 8, right: 12, left: 0, bottom: 18 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="department" {...xAxisProps} />
+                <YAxis {...yAxisProps} ticks={niceTicks(Math.max(0, ...comparisonData.flatMap((d) => d.values)))} allowDecimals={false} />
+                <Tooltip cursor={tooltipCursor.bar} />
                 {programNames.map((program, index) => (
                   <Bar
                     key={program}
                     dataKey={`values[${index}]`}
                     name={program}
-                    fill={PROGRAM_COLORS[index % PROGRAM_COLORS.length]}
+                    fill={CATEGORICAL[index % CATEGORICAL.length]}
                     radius={[4, 4, 0, 0]}
                   />
                 ))}
               </BarChart>
             </ResponsiveContainer>
 
-            <div style={{
-              display: "flex",
-              flexWrap: "wrap",
-              gap: 12,
-              justifyContent: "center"
-            }}>
+            <div className="chart-legend" role="list">
               {programNames.map((program, index) => (
-                <span key={program}>
-                  <span style={{
-                    display: "inline-block",
-                    width: 12,
-                    height: 12,
-                    marginRight: 6,
-                    backgroundColor:
-                      PROGRAM_COLORS[index % PROGRAM_COLORS.length]
-                  }} />
+                <span key={program} className="chart-legend-item" role="listitem">
+                  <span className="chart-legend-swatch" style={{ background: CATEGORICAL[index % CATEGORICAL.length] }} aria-hidden />
                   {program}
                 </span>
               ))}

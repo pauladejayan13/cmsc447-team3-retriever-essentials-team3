@@ -1,7 +1,8 @@
-// ui.tsx — small shared pieces (KPI block, empty state, icons) used by every page.
+// ui.tsx — small shared pieces (KPI block, empty state, icons, toast, confirm
+// dialog, status pill, timestamp + error helpers) used by every page.
 // Pulled out of App.tsx so Overview, Uploads and Populations can all use them.
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 /** One KPI block.  Shows a shimmer while loading and "—" when there is no value. */
 export function Kpi({
@@ -67,6 +68,208 @@ export function PageHeader({ eyebrow, title, subtitle, right }: {
   );
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Toast — kind-aware, replaces the one-off "checkmark + any message" box    */
+/* -------------------------------------------------------------------------- */
+
+export type ToastKind = "success" | "error" | "info";
+export type ToastState = { kind: ToastKind; message: string } | null;
+
+export function Toast({ toast, onClose }: { toast: ToastState; onClose?: () => void }) {
+  // Dismiss on Esc so a toast never traps the user visually.
+  useEffect(() => {
+    if (!toast) return;
+    const handler = (e: KeyboardEvent) => { if (e.key === "Escape" && onClose) onClose(); };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [toast, onClose]);
+  if (!toast) return null;
+  const Glyph = toast.kind === "error" ? Icon.Alert : toast.kind === "info" ? Icon.Info : Icon.Check;
+  return (
+    <div className={`toast toast-${toast.kind} reveal`} role={toast.kind === "error" ? "alert" : "status"}>
+      <Glyph />
+      <span>{toast.message}</span>
+      {onClose && (
+        <button type="button" className="toast-close" onClick={onClose} aria-label="Dismiss">
+          <Icon.Close />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*  ConfirmDialog — replaces window.confirm / window.prompt                    */
+/* -------------------------------------------------------------------------- */
+
+export function ConfirmDialog({
+  open, title, description, confirmLabel = "Confirm", destructive, onConfirm, onCancel, children, confirmDisabled,
+}: {
+  open: boolean;
+  title: string;
+  description?: string;
+  confirmLabel?: string;
+  destructive?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+  children?: ReactNode;    // optional body (e.g. required textarea)
+  confirmDisabled?: boolean;
+}) {
+  const panel = useRef<HTMLDivElement | null>(null);
+  // Esc cancels; focus the panel on open so keyboard users land inside the modal.
+  useEffect(() => {
+    if (!open) return;
+    const handler = (e: KeyboardEvent) => { if (e.key === "Escape") onCancel(); };
+    window.addEventListener("keydown", handler);
+    const t = window.setTimeout(() => panel.current?.focus(), 10);
+    return () => { window.removeEventListener("keydown", handler); window.clearTimeout(t); };
+  }, [open, onCancel]);
+  if (!open) return null;
+  return (
+    <div className="dialog-backdrop" role="presentation" onClick={onCancel}>
+      <div
+        ref={panel}
+        tabIndex={-1}
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dialog-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 id="dialog-title" className="dialog-title">{title}</h2>
+        {description && <p className="dialog-desc">{description}</p>}
+        {children}
+        <div className="dialog-actions">
+          <button type="button" className="btn-ghost" onClick={onCancel}>Cancel</button>
+          <button
+            type="button"
+            className={destructive ? "btn-destructive" : "btn-primary"}
+            disabled={confirmDisabled}
+            onClick={onConfirm}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*  StatusPill — consistent tokens for draft / pending / approved / rejected   */
+/* -------------------------------------------------------------------------- */
+
+const STATUS_CLASS: Record<string, string> = {
+  draft: "status status-neutral",
+  pending: "status status-pending",
+  approved: "status status-approved",
+  rejected: "status status-rejected",
+  accepted: "status status-approved",
+};
+
+export function StatusPill({ value }: { value: string }) {
+  const cls = STATUS_CLASS[value] ?? "status status-neutral";
+  return <span className={cls}>{value}</span>;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  RoleBadge — the sidebar user block                                         */
+/* -------------------------------------------------------------------------- */
+
+export function RoleBadge({ isAdmin }: { isAdmin: boolean }) {
+  return isAdmin
+    ? <span className="role-badge role-admin">Admin</span>
+    : <span className="role-badge role-contributor">Contributor</span>;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Tabs — simple accessible section switcher used on Uploads                  */
+/* -------------------------------------------------------------------------- */
+
+export function Tabs<T extends string>({
+  items, value, onChange, ariaLabel,
+}: {
+  items: { id: T; label: string }[];
+  value: T;
+  onChange: (id: T) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <div className="tabs" role="tablist" aria-label={ariaLabel}>
+      {items.map((it) => (
+        <button
+          key={it.id}
+          role="tab"
+          type="button"
+          aria-selected={value === it.id}
+          className="tab"
+          onClick={() => onChange(it.id)}
+          tabIndex={value === it.id ? 0 : -1}
+        >
+          {it.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Timestamp helper — backend returns naive UTC; render in viewer's zone     */
+/* -------------------------------------------------------------------------- */
+
+export function formatLocalDateTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  // Treat a timestamp without a zone as UTC. "2026-11-30T15:00:00" ->
+  // "2026-11-30T15:00:00Z" so the Date constructor doesn't interpret it as
+  // local time. Already-zoned strings (ending in Z or ±HH:MM) are untouched.
+  const normalized = /Z$|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : iso + "Z";
+  const d = new Date(normalized);
+  if (isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit",
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Error message helper — map Pydantic field names to plain English           */
+/* -------------------------------------------------------------------------- */
+
+const FIELD_LABELS: Record<string, string> = {
+  occurred_on: "Date",
+  department_id: "Department",
+  student_id: "Campus ID",
+  password_hash: "Password",
+  no_pii_confirmed: "PII confirmation",
+  file_name: "File name",
+  sheet_id: "Sheet ID",
+  gid: "Sheet tab",
+};
+
+const ERROR_REPLACEMENTS: [RegExp, string][] = [
+  [/^occurred_on cannot be in the future\.?$/i, "Date can't be in the future."],
+  [/^Missing required column\(s\): ([^.]+)\.?$/i, "The file is missing: $1."],
+  [/^Unknown department\.?$/i, "Pick a department from the list."],
+  [/^Mapping profile not found for this department\.?$/i, "That saved mapping belongs to a different department."],
+  [/^Rejection requires a note.*$/i, "Add a note explaining the reason so the author can revise."],
+  [/^Cannot move a (\w+) story to (\w+)\.?$/i, "Can't move a $1 story to $2."],
+  [/^This file duplicates an earlier upload.*$/i, "That same file has already been uploaded for this department and date range."],
+];
+
+export function friendlyError(raw: unknown): string {
+  const msg = typeof raw === "string" ? raw : raw instanceof Error ? raw.message : String(raw);
+  for (const [re, replacement] of ERROR_REPLACEMENTS) {
+    if (re.test(msg)) return msg.replace(re, replacement);
+  }
+  // Swap bare field names for plain English where they appear.
+  let out = msg;
+  for (const [field, label] of Object.entries(FIELD_LABELS)) {
+    const re = new RegExp(`\\b${field}\\b`, "g");
+    out = out.replace(re, label);
+  }
+  return out;
+}
+
 /* -------- inline SVG icons (no icon library dependency) --------
    Strokes are 1.5px so every glyph reads the same weight. */
 const svg = (children: ReactNode, size = 14) => (
@@ -84,6 +287,8 @@ export const Icon = {
   Dollar: () => svg(<><path d="M12 2v20" /><path d="M17 6.5c0-1.9-2.2-3-5-3s-5 1.1-5 3 2.2 3 5 3 5 1.1 5 3-2.2 3-5 3-5-1.1-5-3" /></>, 12),
   Alert: () => svg(<><path d="M12 3l10 18H2L12 3z" /><path d="M12 10v5" /><circle cx="12" cy="18" r="0.8" fill="currentColor" /></>),
   Check: () => svg(<path d="M5 12l4 4L19 7" />),
+  Close: () => svg(<><path d="M6 6l12 12" /><path d="M18 6L6 18" /></>, 12),
+  Info: () => svg(<><circle cx="12" cy="12" r="9" /><path d="M12 8v0" /><path d="M11 12h1v5h1" /></>),
   File: () => svg(<><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v4h4" /></>),
   EmptyBox: () => svg(<><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M3 11h18" /><path d="M9 4h6" /></>),
 };

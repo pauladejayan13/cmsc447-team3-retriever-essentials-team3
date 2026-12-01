@@ -95,7 +95,7 @@ export default function Login({ onLogin, notice }: { onLogin: (user: AuthUser) =
             ? <>Already have an account? <button type="button" className="login-mode-link" onClick={() => switchMode("signin")}>Sign in</button></>
             : <>Need an account? <button type="button" className="login-mode-link" onClick={() => switchMode("signup")}>Create one</button></>}
         </p>
-        <details className="login-help"><summary>Need help signing in?</summary><p>Ask your dashboard administrator to create an account or help restore access. For local setup, follow the SCRUM-28 guide included with the project.</p></details>
+        <details className="login-help"><summary>Need help signing in?</summary><p>Ask your dashboard administrator to create an account or help restore access.</p></details>
         <div className="login-account-note"><strong>A separate dashboard account</strong><p>This class project does not use myUMBC single sign-on. Use your dashboard password, not your UMBC password.</p></div>
       </section>
       <p className="login-signout-note">Using a shared computer? Log out when you finish.</p>

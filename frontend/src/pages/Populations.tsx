@@ -70,7 +70,7 @@ export default function Populations() {
         eyebrow="Populations"
         title={pop.label}
         subtitle="A one-screen snapshot for leadership: how many students in this group we know of, and which centers they use."
-        right={<span className="pill warn"><Icon.Alert /> Sample data · needs population tag (SCRUM-240)</span>}
+        right={<span className="pill warn"><Icon.Alert /> Sample data · live population tags coming soon</span>}
       />
 
       <section className="filters reveal" style={{ ["--i" as string]: 1 }}>
