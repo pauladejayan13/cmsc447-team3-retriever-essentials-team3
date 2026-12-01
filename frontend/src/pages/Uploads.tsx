@@ -10,8 +10,10 @@
 //      the server validates each row and commits all-or-nothing.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type AuthUser, type Department, type UploadHistoryRow } from "../api";
-import { Icon, PageHeader } from "../ui";
+import { api, type AuthUser, type Department, type MappingProfileRow, type UploadHistoryRow } from "../api";
+import { ConfirmDialog, Icon, PageHeader, StatusPill, Tabs, Toast, formatLocalDateTime, friendlyError, type ToastState } from "../ui";
+
+type UploadTab = "file" | "total" | "sheets" | "history";
 
 // Standard columns an uploader can map source columns onto (SCRUM-14/FR-6).
 // Only date / program / quantity are required. student_id is hashed on the
@@ -29,12 +31,6 @@ const TEMPLATE_COLUMNS = [
 
 type Row = Record<string, string>;
 
-function formatTimestamp(iso: string): string {
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
-}
-
 export default function Uploads({ departments, user }: { departments: Department[]; user: AuthUser }) {
   const [deptId, setDeptId] = useState<string>("");
   const [file, setFile] = useState<File | null>(null);
@@ -43,12 +39,78 @@ export default function Uploads({ departments, user }: { departments: Department
   const [totalRows, setTotalRows] = useState(0);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [dragOver, setDragOver] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState>(null);
   const [history, setHistory] = useState<UploadHistoryRow[]>([]);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Section switcher. Default to file-upload since that's the most common path;
+  // admins who don't use it can jump to Google Sheets. Recent uploads always
+  // lives in its own tab so the main flow isn't a long scroll.
+  const [tab, setTab] = useState<UploadTab>("file");
+  const tabs: { id: UploadTab; label: string }[] = [
+    { id: "file",    label: "Upload a file" },
+    { id: "total",   label: "Record a total" },
+    ...(user.is_admin ? [{ id: "sheets" as const, label: "Google Sheets" }] : []),
+    { id: "history", label: "Recent uploads" },
+  ];
+
+  // SCRUM-255: saved column-mapping profiles per department.
+  const [profiles, setProfiles] = useState<MappingProfileRow[]>([]);
+  const [profileId, setProfileId] = useState<string>("");
+  const [saveAs, setSaveAs] = useState("");
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  useEffect(() => {
+    if (!deptId) { setProfiles([]); setProfileId(""); setConfirmDeleteId(null); return; }
+    api.listMappingProfiles(Number(deptId))
+      .then(setProfiles)
+      .catch((e) => setToast({ kind: "error", message: friendlyError(e) }));
+  }, [deptId]);
+  const confirmedProfile = profiles.find((p) => p.id === confirmDeleteId);
+  const selectedProfile = profiles.find((p) => String(p.id) === profileId);
+  const deleteProfile = async () => {
+    if (!confirmedProfile) return;
+    try {
+      await api.deleteMappingProfile(confirmedProfile.id);
+      setProfiles((xs) => xs.filter((p) => p.id !== confirmedProfile.id));
+      if (profileId === String(confirmedProfile.id)) setProfileId("");
+      setConfirmDeleteId(null);
+      setToast({ kind: "info", message: `Deleted mapping "${confirmedProfile.name}".` });
+    } catch (err) {
+      setToast({ kind: "error", message: friendlyError(err) });
+    }
+  };
+  const applyProfile = () => {
+    const p = profiles.find((x) => String(x.id) === profileId);
+    if (!p) return;
+    // Only pre-fill rows for columns the file actually has; leave the rest as the guess.
+    const next: Record<string, string> = { ...mapping };
+    Object.entries(p.mapping).forEach(([src, tgt]) => { if (headers.includes(src)) next[src] = tgt; });
+    setMapping(next);
+    setToast({ kind: "success", message: `Applied "${p.name}".` });
+  };
+  const saveProfile = async () => {
+    if (!deptId || !saveAs.trim()) return;
+    setSavingProfile(true);
+    try {
+      const saved = await api.saveMappingProfile({
+        department_id: Number(deptId),
+        name: saveAs.trim(),
+        mapping: Object.fromEntries(Object.entries(mapping).filter(([, v]) => v)),
+      });
+      setProfiles((xs) => [...xs.filter((p) => p.id !== saved.id), saved].sort((a, b) => a.name.localeCompare(b.name)));
+      setProfileId(String(saved.id));
+      setSaveAs("");
+      setToast({ kind: "success", message: `Saved mapping "${saved.name}".` });
+    } catch (err) {
+      setToast({ kind: "error", message: friendlyError(err) });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   // SCRUM-244: inline form for a single aggregate total (untracked service).
   const [aggDept, setAggDept] = useState<string>("");
@@ -77,7 +139,7 @@ export default function Uploads({ departments, user }: { departments: Department
   const readFile = (picked: File) => {
     if (!/\.(csv|xlsx)$/i.test(picked.name)) {
       resetPreview();
-      setToast(`"${picked.name}" isn't a supported file type. Use .csv or .xlsx.`);
+      setToast({ kind: "error", message: `"${picked.name}" isn't a supported file type. Use .csv or .xlsx.` });
       return;
     }
     setFile(picked);
@@ -96,7 +158,7 @@ export default function Uploads({ departments, user }: { departments: Department
       })
       .catch((e) => {
         resetPreview();
-        setToast(e instanceof Error ? e.message : String(e));
+        setToast({ kind: "error", message: friendlyError(e) });
       })
       .finally(() => setPreviewing(false));
   };
@@ -127,11 +189,11 @@ export default function Uploads({ departments, user }: { departments: Department
       const extra = result.programs_created.length
         ? ` (created ${result.programs_created.length} new program${result.programs_created.length === 1 ? "" : "s"})`
         : "";
-      setToast(`${result.inserted.toLocaleString()} rows saved to ${dept.name}${extra}.`);
+      setToast({ kind: "success", message: `${result.inserted.toLocaleString()} rows saved to ${dept.name}${extra}.` });
       resetPreview();
       refreshHistory();
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "Upload failed. Please try again.");
+      setToast({ kind: "error", message: friendlyError(err) });
       refreshHistory();
     } finally {
       setUploading(false);
@@ -152,27 +214,29 @@ export default function Uploads({ departments, user }: { departments: Department
         note: aggNote.trim() || undefined,
       });
       const extra = result.program_created ? ` (created program "${result.program}")` : "";
-      setToast(`Recorded ${aggQtyNum.toLocaleString()} ${result.unit} for ${aggProgram.trim()}${extra}.`);
+      setToast({ kind: "success", message: `Recorded ${aggQtyNum.toLocaleString()} ${result.unit} for ${aggProgram.trim()}${extra}.` });
       setAggProgram(""); setAggQty(""); setAggNote("");
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "Could not save the entry.");
+      setToast({ kind: "error", message: friendlyError(err) });
     } finally {
       setAggSubmitting(false);
     }
   };
 
   // ---- admin delete of a bad upload (SCRUM-253) ---------------------------
-  const deleteUpload = async (u: UploadHistoryRow) => {
-    const ok = window.confirm(
-      `Delete upload "${u.file_name}" (${u.row_count.toLocaleString()} rows) from ${u.department}? This cannot be undone.`,
-    );
-    if (!ok) return;
+  // In-page confirm via ConfirmDialog; no window.confirm.
+  const [uploadToDelete, setUploadToDelete] = useState<UploadHistoryRow | null>(null);
+  const confirmDeleteUpload = async () => {
+    const u = uploadToDelete;
+    if (!u) return;
     try {
       const result = await api.deleteUpload(u.id);
-      setToast(`Deleted ${result.rows_removed.toLocaleString()} rows from "${u.file_name}".`);
+      setToast({ kind: "info", message: `Deleted ${result.rows_removed.toLocaleString()} rows from "${u.file_name}".` });
       refreshHistory();
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "Could not delete the upload.");
+      setToast({ kind: "error", message: friendlyError(err) });
+    } finally {
+      setUploadToDelete(null);
     }
   };
 
@@ -193,6 +257,9 @@ export default function Uploads({ departments, user }: { departments: Department
         right={<button type="button" className="btn-ghost" onClick={downloadTemplate}><Icon.File /> Download template</button>}
       />
 
+      <Tabs items={tabs} value={tab} onChange={setTab} ariaLabel="Upload sections" />
+
+      {tab === "file" && (<div role="tabpanel" className="tabpanel">
       <section className="upload-grid reveal" style={{ ["--i" as string]: 1 }}>
         {/* ---------- step 1: department ---------- */}
         <div className="panel">
@@ -205,7 +272,7 @@ export default function Uploads({ departments, user }: { departments: Department
             </select>
           </div>
           <p className="kpi-hint" style={{ marginTop: 14 }}>
-            Contributors only see their own department here; the Dean's office sees all (SCRUM-236).
+            Pick the office whose data this file belongs to. Leadership accounts can upload for any office.
           </p>
         </div>
 
@@ -237,6 +304,42 @@ export default function Uploads({ departments, user }: { departments: Department
           <div className="panel-head">
             <div><h2 className="panel-title">3 · Map columns</h2><p className="panel-sub">Tell us which of your columns is which. We guessed; fix anything wrong.</p></div>
           </div>
+          {deptId && (
+            <div className="mapping" style={{ marginBottom: 14 }}>
+              <div className="filter">
+                <label htmlFor="mp-select">Saved mapping</label>
+                <select id="mp-select" value={profileId} onChange={(e) => setProfileId(e.target.value)}>
+                  <option value="">— pick one —</option>
+                  {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </div>
+              <div className="filter" style={{ alignSelf: "end" }}>
+                <button type="button" className="btn-ghost" disabled={!profileId} onClick={applyProfile}>Apply</button>
+              </div>
+              <div className="filter" style={{ alignSelf: "end" }}>
+                {confirmDeleteId === selectedProfile?.id && selectedProfile ? (
+                  <span className="upload-checks" style={{ gap: 8 }}>
+                    <span className="check bad">Delete "{selectedProfile.name}"?</span>
+                    <button type="button" className="btn-ghost" onClick={deleteProfile}>Yes</button>
+                    <button type="button" className="btn-ghost" onClick={() => setConfirmDeleteId(null)}>No</button>
+                  </span>
+                ) : (
+                  <button type="button" className="btn-ghost" disabled={!selectedProfile} onClick={() => selectedProfile && setConfirmDeleteId(selectedProfile.id)}>
+                    Delete
+                  </button>
+                )}
+              </div>
+              <div className="filter">
+                <label htmlFor="mp-save">Save mapping as</label>
+                <input id="mp-save" type="text" maxLength={80} value={saveAs} onChange={(e) => setSaveAs(e.target.value)} placeholder="e.g. PantrySoft weekly" />
+              </div>
+              <div className="filter" style={{ alignSelf: "end" }}>
+                <button type="button" className="btn-ghost" disabled={!saveAs.trim() || savingProfile} onClick={saveProfile}>
+                  {savingProfile ? "Saving…" : "Save"}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="mapping">
             {headers.map((h) => (
               <div key={h} className="map-row">
@@ -269,11 +372,28 @@ export default function Uploads({ departments, user }: { departments: Department
           </div>
         </section>
       )}
+      </div>)}
 
-      {toast && <div className="toast reveal" role="status"><Icon.Check /> {toast}</div>}
+      <Toast toast={toast} onClose={() => setToast(null)} />
+
+      <ConfirmDialog
+        open={uploadToDelete !== null}
+        title={uploadToDelete ? `Delete "${uploadToDelete.file_name}"?` : "Delete upload"}
+        description={uploadToDelete ? `This removes ${uploadToDelete.row_count.toLocaleString()} rows from ${uploadToDelete.department}. It can't be undone.` : undefined}
+        confirmLabel="Delete upload"
+        destructive
+        onConfirm={confirmDeleteUpload}
+        onCancel={() => setUploadToDelete(null)}
+      />
+
+      {/* ---------- Google Sheets sync — admin only (SCRUM-59) ---------- */}
+      {tab === "sheets" && user.is_admin && (<div role="tabpanel" className="tabpanel">
+        <SheetSyncPanel departments={departments} profiles={profiles} onDone={() => { refreshHistory(); setToast({ kind: "success", message: "Sheet sync completed." }); }} />
+      </div>)}
 
       {/* ---------- aggregate total for untracked services (SCRUM-244) ---------- */}
-      <section className="panel reveal" style={{ ["--i" as string]: 3, marginTop: 20 }}>
+      {tab === "total" && (<div role="tabpanel" className="tabpanel">
+      <section className="panel reveal" style={{ ["--i" as string]: 3 }}>
         <div className="panel-head">
           <div>
             <h2 className="panel-title">Record an aggregate total</h2>
@@ -316,15 +436,17 @@ export default function Uploads({ departments, user }: { departments: Department
           </div>
         </div>
         <div className="upload-footer">
-          <span className="kpi-hint">Stored as a single interaction (no per-student data). Audit-logged.</span>
+          <span className="kpi-hint">Saved as a single aggregate entry (no student data is attached). Tracked in the activity log.</span>
           <button type="button" className="btn-primary" disabled={!aggValid || aggSubmitting} onClick={submitAggregate}>
             {aggSubmitting ? "Saving…" : "Record total"}
           </button>
         </div>
       </section>
+      </div>)}
 
       {/* ---------- history (SCRUM-34) ---------- */}
-      <section className="panel reveal" style={{ ["--i" as string]: 3, marginTop: 20 }}>
+      {tab === "history" && (<div role="tabpanel" className="tabpanel">
+      <section className="panel reveal" style={{ ["--i" as string]: 3 }}>
         <div className="panel-head"><div><h2 className="panel-title">Recent uploads</h2><p className="panel-sub">Who uploaded what, and whether it passed validation.</p></div></div>
         {historyError && <div className="error-banner" role="alert"><Icon.Alert /> {historyError}</div>}
         {history.length === 0 && !historyError ? (
@@ -339,12 +461,12 @@ export default function Uploads({ departments, user }: { departments: Department
                   <td>{u.file_name}</td>
                   <td>{u.uploader}</td>
                   <td className="num">{u.row_count.toLocaleString()}</td>
-                  <td>{formatTimestamp(u.timestamp)}</td>
-                  <td><span className={"status " + (u.status === "accepted" ? "ok" : "bad")}>{u.status}</span></td>
+                  <td>{formatLocalDateTime(u.timestamp)}</td>
+                  <td><StatusPill value={u.status} /></td>
                   {user.is_admin && (
                     <td>
                       {u.status === "accepted" && (
-                        <button type="button" className="btn-ghost" onClick={() => deleteUpload(u)}>Delete</button>
+                        <button type="button" className="btn-ghost" onClick={() => setUploadToDelete(u)}>Delete</button>
                       )}
                     </td>
                   )}
@@ -354,7 +476,77 @@ export default function Uploads({ departments, user }: { departments: Department
           </table>
         )}
       </section>
+      </div>)}
     </>
+  );
+}
+
+/** Admin-only panel that fires /sheets/sync against a saved mapping profile.
+ *  Returns 503 until SHEETS_SYNC_ENABLED is on in config. */
+function SheetSyncPanel({ departments, profiles, onDone }: {
+  departments: Department[];
+  profiles: MappingProfileRow[];
+  onDone: () => void;
+}) {
+  const [deptId, setDeptId] = useState("");
+  const [sheetId, setSheetId] = useState("");
+  const [gid, setGid] = useState("0");
+  const [profileId, setProfileId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const deptProfiles = profiles.filter((p) => String(p.department_id) === deptId);
+  const canSync = !busy && deptId !== "" && sheetId.length >= 20 && gid !== "" && profileId !== "";
+
+  const run = async () => {
+    if (!canSync) return;
+    setBusy(true); setMsg(null);
+    try {
+      const result = await api.syncSheet({
+        department_id: Number(deptId),
+        sheet_id: sheetId.trim(),
+        gid: gid.trim(),
+        profile_id: Number(profileId),
+      });
+      setMsg(`Ingested ${result.inserted} rows from the sheet.`);
+      onDone();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Sync failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="panel reveal" style={{ ["--i" as string]: 3, marginTop: 20 }}>
+      <div className="panel-head"><div><h2 className="panel-title">Pull from Google Sheets</h2><p className="panel-sub">Reads a published Sheet tab and runs it through the same validation as an uploaded file. Turned off by default — ask the dashboard admin to enable it.</p></div></div>
+      <div className="mapping">
+        <div className="filter">
+          <label htmlFor="sh-dept">Department</label>
+          <select id="sh-dept" value={deptId} onChange={(e) => { setDeptId(e.target.value); setProfileId(""); }}>
+            <option value="">Select…</option>
+            {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select>
+        </div>
+        <div className="filter">
+          <label htmlFor="sh-id">Sheet ID</label>
+          <input id="sh-id" type="text" value={sheetId} onChange={(e) => setSheetId(e.target.value)} placeholder="docs.google.com/spreadsheets/d/<THIS>/…" maxLength={80} />
+        </div>
+        <div className="filter">
+          <label htmlFor="sh-gid">Tab (gid)</label>
+          <input id="sh-gid" type="text" value={gid} onChange={(e) => setGid(e.target.value)} maxLength={20} />
+        </div>
+        <div className="filter">
+          <label htmlFor="sh-profile">Mapping profile</label>
+          <select id="sh-profile" value={profileId} onChange={(e) => setProfileId(e.target.value)}>
+            <option value="">Select…</option>
+            {deptProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </div>
+      </div>
+      <div className="upload-footer">
+        <span className="kpi-hint">{msg ?? "Runs the same validation and duplicate-check as an uploaded file."}</span>
+        <button type="button" className="btn-primary" disabled={!canSync} onClick={run}>{busy ? "Syncing…" : "Sync sheet"}</button>
+      </div>
+    </section>
   );
 }
 
