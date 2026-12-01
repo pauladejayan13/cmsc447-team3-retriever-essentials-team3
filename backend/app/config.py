@@ -49,3 +49,19 @@ CORS_ORIGINS: list[str] = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://
 # The interactive /docs page is great in development but is a map of the API
 # for an attacker, so it is switched off in production.
 ENABLE_DOCS: bool = APP_ENV != "production"
+
+# SCRUM-252: reminder emails to uploaders whose department has fallen quiet.
+# Off by default; the daemon never starts unless REMINDERS_ENABLED=true.
+REMINDERS_ENABLED: bool = os.getenv("REMINDERS_ENABLED", "false").lower() == "true"
+REMINDER_DAYS: int = int(os.getenv("REMINDER_DAYS", "30"))
+REMINDER_INTERVAL_HOURS: int = int(os.getenv("REMINDER_INTERVAL_HOURS", "24"))
+EMAIL_BACKEND: str = os.getenv("EMAIL_BACKEND", "console")   # "console" | "smtp"
+SMTP_HOST: str = os.getenv("SMTP_HOST", "")
+SMTP_PORT: int = int(os.getenv("SMTP_PORT", "0") or "0")
+SMTP_USER: str = os.getenv("SMTP_USER", "")
+SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM: str = os.getenv("SMTP_FROM", "")
+
+# SCRUM-59: Google Sheets sync, behind a config flag so no production environment
+# wires it on by default. The route still exists; it returns 503 until enabled.
+SHEETS_SYNC_ENABLED: bool = os.getenv("SHEETS_SYNC_ENABLED", "false").lower() == "true"
