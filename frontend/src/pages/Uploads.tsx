@@ -466,7 +466,7 @@ export default function Uploads({ departments, user }: { departments: Department
                   {user.is_admin && (
                     <td>
                       {u.status === "accepted" && (
-                        <button type="button" className="btn-ghost" onClick={() => setUploadToDelete(u)}>Delete</button>
+                        <button type="button" className="btn-ghost" aria-label={`Delete ${u.file_name}`} onClick={() => setUploadToDelete(u)}>Delete</button>
                       )}
                     </td>
                   )}

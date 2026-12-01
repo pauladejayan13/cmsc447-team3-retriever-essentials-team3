@@ -475,6 +475,17 @@ Addressed every item from the second-pass list.
 | `docker compose up -d --build` | healthy, no startup errors |
 | `curl http://localhost:8000/health` | `{"status":"ok"}` |
 
+### Playwright end-to-end suite
+
+Added `frontend/e2e/*.spec.ts` (auth / overview / record / stories /
+uploads / mobile), `frontend/playwright.config.ts`, `docker-compose.e2e.yml`
+and `scripts/e2e.{ps1,sh}`. The e2e stack uses its own `bnid_e2e`
+Postgres database on a separate volume so Playwright can never reach
+the shared Neon DB; the scripts refuse to run if `.env`'s `DATABASE_URL`
+points at a non-local host. Chromium (124 MB) downloaded locally;
+`@playwright/test` added as a dev dependency. `npm run test:e2e` runs
+the suite against an already-up stack.
+
 ### Files touched this pass
 
 - NEW `frontend/src/chartTheme.ts` — shared palette + axis config.

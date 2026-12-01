@@ -119,6 +119,25 @@ Security scans are run by hand for now: `pip-audit -r backend/requirements.txt`,
 `bandit -r backend/app`, and `cd frontend && npm audit`. (A CI workflow is on
 the backlog; there isn't a `.github/workflows/` directory yet.)
 
+## End-to-end tests
+
+Playwright drives the app through Chromium against a **throwaway local
+docker stack** — it never touches the shared Neon database. The e2e stack
+runs on a separate Postgres database (`bnid_e2e`), with its own volume
+and a test-only `DEMO_PASSWORD`, and tears the whole thing down with
+`down -v` when the run finishes.
+
+```bash
+./scripts/e2e.sh                 # macOS / Linux / WSL
+pwsh scripts/e2e.ps1             # Windows
+```
+
+Both scripts refuse to run if `DATABASE_URL` in `.env` points at a
+non-local host, so an e2e run can't ever reach Neon.
+
+If you need to add a test, drop a `*.spec.ts` under `frontend/e2e/` and
+run `cd frontend && npm run test:e2e` once the stack is already up.
+
 ## Where things are
 
 ```
