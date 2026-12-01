@@ -155,11 +155,12 @@ a { color: inherit; text-decoration: none; }
 .nav-item:hover svg { opacity: 1; }
 .nav-item:active { transform: scale(0.98); }
 .nav-item:focus-visible { outline: none; box-shadow: var(--ring-gold); }
+/* Quiet active state — filled background only, no gold accent on the icon. */
 .nav-item.is-active {
   background: #1C1C1C;
   color: #FFFFFF;
 }
-.nav-item.is-active svg { color: var(--gold); opacity: 1; }
+.nav-item.is-active svg { opacity: 1; }
 .nav-item.is-disabled { color: #5A5A5A; cursor: not-allowed; }
 .nav-item .tag {
   margin-left: auto;
