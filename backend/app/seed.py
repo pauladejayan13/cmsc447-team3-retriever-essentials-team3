@@ -87,13 +87,19 @@ def _is_remote_database() -> bool:
     return host not in _LOCAL_HOSTS
 
 
-def run(yes_wipe_shared: bool = False) -> None:
+def run(yes_wipe_shared: bool = False, rows_target: int | None = None) -> None:
     """Create tables if missing, clear old rows, insert fresh fake rows.
 
     Refuses to wipe a shared / remote database (Neon, RDS, teammate's port)
     unless ``yes_wipe_shared=True`` is passed. The CLI accepts the same choice
     via ``--yes-wipe-shared``.
+
+    ``rows_target`` scales the per-day counts so the final interaction count
+    lands near that target — used by the load test (NFR: ~50k rows). The
+    baseline seed (all defaults) produces about 26,000 rows.
     """
+    BASELINE_ROWS = 26_465   # measured from the current DEPARTMENTS config
+    scale = max(0.1, rows_target / BASELINE_ROWS) if rows_target else 1.0
     if _is_remote_database() and not yes_wipe_shared:
         host = urlparse(DATABASE_URL).hostname or "<unknown>"
         raise SystemExit(
@@ -134,8 +140,9 @@ def run(yes_wipe_shared: bool = False) -> None:
 
             day = START
             while day <= END:
-                # Poisson-ish: random count around per_day, scaled by season.
-                n = int(random.gauss(per_day, per_day * 0.25) * seasonal_multiplier(day))
+                # Poisson-ish: random count around per_day, scaled by season
+                # and by the --rows target (default 1.0).
+                n = int(random.gauss(per_day, per_day * 0.25) * seasonal_multiplier(day) * scale)
                 for _ in range(max(n, 0)):
                     fake_campus_id = f"ZZ{random.randint(1, FAKE_STUDENT_POOL):05d}"  # e.g. ZZ01234
                     rows.append(Interaction(
@@ -198,4 +205,9 @@ def seed_demo_accounts(db) -> None:
 
 
 if __name__ == "__main__":                     # lets `python -m app.seed` work
-    run(yes_wipe_shared="--yes-wipe-shared" in sys.argv[1:])
+    args = sys.argv[1:]
+    rows: int | None = None
+    for a in args:
+        if a.startswith("--rows="):
+            rows = int(a.split("=", 1)[1])
+    run(yes_wipe_shared="--yes-wipe-shared" in args, rows_target=rows)

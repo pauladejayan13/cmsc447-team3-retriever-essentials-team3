@@ -475,6 +475,19 @@ Addressed every item from the second-pass list.
 | `docker compose up -d --build` | healthy, no startup errors |
 | `curl http://localhost:8000/health` | `{"status":"ok"}` |
 
+### Locust load test — dashboard performance NFR
+
+Added `loadtest/locustfile.py`, `loadtest/requirements.txt`,
+`scripts/loadtest.ps1`, and `loadtest/README.md`. Reuses
+`docker-compose.e2e.yml` so the test can never run against Neon.
+First run: 50 users × 10/s ramp × 2 min against 50,681 seeded
+interactions. **0 % errors**, but p95 is 11-15 s on every Overview
+endpoint — the NFR (≤ 2 s) **fails**. Recommended fixes (not applied):
+push `/metrics/trend`'s monthly bucketing into SQL, memoise
+`metric_provenance` within `/metrics/summary`, add a composite
+`(department_id, occurred_on)` index. Full table + numbers in
+`loadtest/README.md`.
+
 ### Playwright end-to-end suite
 
 Added `frontend/e2e/*.spec.ts` (auth / overview / record / stories /
