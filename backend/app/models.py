@@ -16,7 +16,7 @@ import hashlib                                   # SHA-256, the hash algorithm
 import hmac                                      # keyed hashing (hash + secret)
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import STUDENT_ID_HASH_SALT
@@ -103,6 +103,33 @@ class Upload(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class Story(Base):
+    """SCRUM-42/43: one student success story submitted by a coordinator and
+    reviewed by an admin before it shows up on the dashboard.
+
+    Status transitions (enforced in stories.py):
+      draft    -> pending   (author submits)
+      pending  -> approved  (admin approves)
+      pending  -> rejected  (admin rejects, note required)
+      rejected -> pending   (author resubmits after edits)
+    Approved and rejected are terminal from the author's side.
+    """
+
+    __tablename__ = "stories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    body: Mapped[str] = mapped_column(String(2000), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", index=True)
+    review_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class AuditLog(Base):
     """Append-only record of who did what. Written for every upload and export."""
 
@@ -113,6 +140,36 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(40), nullable=False, index=True)  # "upload" | "upload_rejected" | "export"
     detail: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class MappingProfile(Base):
+    """SCRUM-255: a reusable {source_column: target_key} mapping for a department.
+
+    Why not JSONB: SQLite is still the test backend. We store the mapping as a
+    text blob and let the router validate it on read + write.
+    """
+
+    __tablename__ = "mapping_profiles"
+    __table_args__ = (UniqueConstraint("department_id", "name", name="uq_mapping_profiles_dept_name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    mapping: Mapped[str] = mapped_column(Text, nullable=False)   # JSON-encoded dict
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class ReminderLog(Base):
+    """SCRUM-252: one row per reminder email sent to a department uploader so
+    the scheduler doesn't double-send during a slow window."""
+
+    __tablename__ = "reminder_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
 
 
 def hash_student_id(campus_id: str) -> str:
