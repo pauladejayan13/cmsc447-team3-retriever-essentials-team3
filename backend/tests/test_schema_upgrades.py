@@ -28,8 +28,8 @@ def test_is_idempotent(tmp_path):
     engine = create_engine(f"sqlite:///{db}")
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT, is_active BOOLEAN)"))
-    assert ensure_columns(engine) == [("users", "is_admin")]
-    assert ensure_columns(engine) == []  # second pass sees the column, no-ops
+    assert ensure_columns(engine) == [("users", "is_admin"), ("users", "role")]
+    assert ensure_columns(engine) == []  # second pass sees the columns, no-ops
 
 
 def test_skips_tables_that_do_not_exist_yet(tmp_path):

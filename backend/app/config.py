@@ -50,6 +50,11 @@ CORS_ORIGINS: list[str] = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://
 # for an attacker, so it is switched off in production.
 ENABLE_DOCS: bool = APP_ENV != "production"
 
+# SCRUM-29: self-signup from the login page. Allowed only in development AND
+# when ALLOW_SELF_SIGNUP=true. In production we always refuse — admins create
+# accounts via the admin UI. Default true in dev so local setup stays easy.
+ALLOW_SELF_SIGNUP: bool = APP_ENV == "development" and os.getenv("ALLOW_SELF_SIGNUP", "true").lower() == "true"
+
 # SCRUM-252: reminder emails to uploaders whose department has fallen quiet.
 # Off by default; the daemon never starts unless REMINDERS_ENABLED=true.
 REMINDERS_ENABLED: bool = os.getenv("REMINDERS_ENABLED", "false").lower() == "true"

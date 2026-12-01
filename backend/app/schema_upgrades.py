@@ -16,6 +16,7 @@ from sqlalchemy.engine import Engine
 # (table, column, column_sql for ADD COLUMN) — keep in sync with models.py/auth.py
 _REQUIRED: list[tuple[str, str, str]] = [
     ("users", "is_admin", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("users", "role", "VARCHAR(20) NOT NULL DEFAULT 'contributor'"),
     ("interactions", "upload_id", "INTEGER NULL"),
 ]
 
@@ -47,4 +48,12 @@ def ensure_columns(engine: Engine) -> list[tuple[str, str]]:
                 'CREATE INDEX IF NOT EXISTS ix_interactions_dept_occurred '
                 'ON interactions (department_id, occurred_on)'
             ))
+        # Backfill: existing is_admin=true users were created before role existed;
+        # bring them up so require_role('admin') keeps letting them in.
+        if "users" in inspector.get_table_names():
+            cols = {c["name"] for c in inspector.get_columns("users")}
+            if {"is_admin", "role"} <= cols:
+                conn.execute(text(
+                    "UPDATE users SET role = 'admin' WHERE is_admin = TRUE AND role = 'contributor'"
+                ))
     return altered
