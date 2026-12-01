@@ -6,12 +6,13 @@ import Overview from "./pages/Overview";
 import Uploads from "./pages/Uploads";
 import Populations from "./pages/Populations";
 import Accounts from "./pages/Accounts";
+import DepartmentPage from "./pages/Department";
 import RecordEntry from "./pages/RecordEntry";
 import Stories from "./pages/Stories";
 import AuditLogPage from "./pages/AuditLog";
 
 // The pages a user can open.  A string union keeps typos out: "uploadz" won't compile.
-type Page = "overview" | "record" | "uploads" | "stories" | "populations" | "accounts" | "audit";
+type Page = "overview" | "department" | "record" | "uploads" | "stories" | "populations" | "accounts" | "audit";
 
 // Grouped nav — Insights are read-only views, Data is write paths, Content is
 // story moderation, Admin is user management. Matches how Michael thinks
@@ -21,6 +22,7 @@ type NavGroup = { id: string; label: string; adminOnly?: boolean; items: NavItem
 const NAV_GROUPS: NavGroup[] = [
   { id: "insights", label: "Insights", items: [
     { id: "overview",    label: "Overview",    icon: Icon.Grid },
+    { id: "department",  label: "My department", icon: Icon.Users },
     { id: "populations", label: "Populations", icon: Icon.Users },
   ]},
   { id: "data", label: "Data", items: [
@@ -80,7 +82,11 @@ export default function App() {
 }
 
 function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () => void; loggingOut: boolean }) {
-  const [page, setPage] = useState<Page>("overview");                 // which page is showing
+  // SCRUM-36: contributors land on their own department dashboard; admins get
+  // Overview. Viewer-only accounts also start on Overview.
+  const [page, setPage] = useState<Page>(
+    user.role === "contributor" && user.department_ids.length > 0 ? "department" : "overview",
+  );
   const [departments, setDepartments] = useState<Department[]>([]);   // shared by Overview + Uploads
   const [error, setError] = useState<string | null>(null);
 
@@ -105,6 +111,7 @@ function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () =>
           </div>
         )}
         {page === "overview" && <Overview departments={departments} />}
+        {page === "department" && <DepartmentPage departments={departments} user={user} initialDepartmentId={user.department_ids[0]} />}
         {page === "record" && <RecordEntry departments={departments} user={user} />}
         {page === "uploads" && <Uploads departments={departments} user={user} />}
         {page === "stories" && <Stories departments={departments} user={user} />}

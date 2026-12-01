@@ -12,8 +12,9 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { api, Department, DepartmentTotals, Filters, ProgramTotals, Summary, TrendPoint } from "../api";
-import { EmptyState, Icon, Kpi, PageHeader } from "../ui";
+import { api, Department, DepartmentTotals, Filters, ProgramTotals, StoryRow, Summary, TrendPoint } from "../api";
+import { ApprovedStoryCards } from "../components/ApprovedStoryCards";
+import { EmptyState, Icon, Kpi, PageHeader, formatLocalDateTime } from "../ui";
 import { CATEGORICAL, COLORS, formatMonthTick, gridProps, niceTicks, tooltipCursor, xAxisProps, yAxisProps } from "../chartTheme";
 
 export default function Overview({ departments }: { departments: Department[] }) {
@@ -22,6 +23,7 @@ export default function Overview({ departments }: { departments: Department[] })
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [byDept, setByDept] = useState<DepartmentTotals[]>([]);
   const [programs, setPrograms] = useState<ProgramTotals[]>([]);
+  const [stories, setStories] = useState<StoryRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -33,6 +35,9 @@ export default function Overview({ departments }: { departments: Department[] })
       .then(([s, t, d, p]) => { setSummary(s); setTrend(t); setByDept(d); setPrograms(p); })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
+    // Approved stories are public-read; a failure here must never blank the
+    // dashboard numbers. Swallow + empty-array so the main render proceeds.
+    api.listStories("approved", filters.department_id).then(setStories).catch(() => setStories([]));
   }, [filters]);
 
   const setFilter = (key: keyof Filters, value: string) =>
@@ -261,6 +266,7 @@ export default function Overview({ departments }: { departments: Department[] })
           </table>
         )}
       </section>
+      <ApprovedStoryCards stories={stories} formatDate={formatLocalDateTime} />
     </>
   );
 }

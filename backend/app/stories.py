@@ -82,6 +82,7 @@ def create_story(
 @router.get("")
 def list_stories(
     status: str | None = None,
+    department_id: int | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> list[dict]:
@@ -89,6 +90,8 @@ def list_stories(
     stmt = select(Story).order_by(Story.created_at.desc()).limit(200)
     if status:
         stmt = stmt.where(Story.status == status)
+    if department_id is not None and department_id >= 1:
+        stmt = stmt.where(Story.department_id == department_id)
     if not user.is_admin:
         stmt = stmt.where((Story.author_id == user.id) | (Story.status == "approved"))
     stories = db.scalars(stmt).all()
