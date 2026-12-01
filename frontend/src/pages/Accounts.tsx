@@ -1,104 +1,155 @@
-import { FormEvent, useState } from "react";
-import { auth } from "../api";
-import { PageHeader, Toast, friendlyError, type ToastState } from "../ui";
+// pages/Accounts.tsx — SCRUM-29 / SCRUM-243: admin-only user management.
+// Create accounts, change roles + department assignments, deactivate / reactivate,
+// and issue a temporary password the admin pastes to the user privately.
 
-// Create a dashboard account. The backend requires an existing session (there
-// is no public signup) and the account inherits the same access as every other
-// user until role-based access ships.
-export default function Accounts() {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [visible, setVisible] = useState(false);
-  const [busy, setBusy] = useState(false);
+import { FormEvent, useEffect, useState } from "react";
+import { api, type AdminUser, type Department } from "../api";
+import { ConfirmDialog, PageHeader, StatusPill, Toast, friendlyError, type ToastState } from "../ui";
+
+const ROLES = ["admin", "contributor", "viewer"] as const;
+
+export default function Accounts({ departments }: { departments: Department[] }) {
+  const [users, setUsers] = useState<AdminUser[]>([]);
   const [toast, setToast] = useState<ToastState>(null);
+  const [tempPassword, setTempPassword] = useState<{ email: string; temp: string } | null>(null);
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  // Create-user form
+  const [newEmail, setNewEmail] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newRole, setNewRole] = useState("contributor");
+  const [newDepts, setNewDepts] = useState<number[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const refresh = () => api.listAdminUsers().then(setUsers).catch((e) => setToast({ kind: "error", message: friendlyError(e) }));
+  useEffect(() => { refresh(); }, []);
+
+  const createUser = async (e: FormEvent) => {
+    e.preventDefault();
     if (busy) return;
-    if (password !== confirm) { setToast({ kind: "error", message: "The two passwords do not match." }); return; }
-    if (password.length < 12 || password.length > 128) { setToast({ kind: "error", message: "Use a password of 12 to 128 characters." }); return; }
+    if (newPassword.length < 12) { setToast({ kind: "error", message: "Password must be 12+ characters." }); return; }
     setBusy(true);
     try {
-      const created = await auth.register(email.trim(), password);
-      setToast({
-        kind: "success",
-        message: `Account created for ${created.email}. Share the password privately; it isn't shown again.`,
-      });
-      setEmail(""); setPassword(""); setConfirm(""); setVisible(false);
+      await api.createAdminUser({ email: newEmail.trim(), password: newPassword, role: newRole, department_ids: newDepts });
+      setNewEmail(""); setNewPassword(""); setNewRole("contributor"); setNewDepts([]);
+      setToast({ kind: "success", message: "Account created." });
+      refresh();
     } catch (err) {
       setToast({ kind: "error", message: friendlyError(err) });
     } finally { setBusy(false); }
-  }
+  };
+
+  const changeRole = async (u: AdminUser, role: string) => {
+    try { await api.updateAdminUser(u.id, { role }); setToast({ kind: "success", message: `${u.email} is now ${role}.` }); refresh(); }
+    catch (err) { setToast({ kind: "error", message: friendlyError(err) }); }
+  };
+
+  const toggleDept = async (u: AdminUser, deptId: number, checked: boolean) => {
+    const next = checked ? [...u.department_ids, deptId] : u.department_ids.filter((d) => d !== deptId);
+    try { await api.updateAdminUser(u.id, { department_ids: next }); refresh(); }
+    catch (err) { setToast({ kind: "error", message: friendlyError(err) }); }
+  };
+
+  const toggleActive = async (u: AdminUser) => {
+    try { await api.updateAdminUser(u.id, { is_active: !u.is_active }); setToast({ kind: "info", message: `${u.email} is now ${u.is_active ? "deactivated" : "active"}.` }); refresh(); }
+    catch (err) { setToast({ kind: "error", message: friendlyError(err) }); }
+  };
+
+  const resetPassword = async (u: AdminUser) => {
+    try {
+      const r = await api.resetUserPassword(u.id);
+      setTempPassword({ email: r.email, temp: r.temporary_password });
+    } catch (err) { setToast({ kind: "error", message: friendlyError(err) }); }
+  };
 
   return (
     <>
-      <PageHeader
-        eyebrow="Admin"
-        title="Create a dashboard account"
-        subtitle="Give another staff member access. The account signs in with the password you set here."
-      />
+      <PageHeader eyebrow="Admin" title="Accounts" subtitle="Create users, assign roles and departments, deactivate or reset a password." />
 
-      <section className="panel reveal" style={{ ["--i" as string]: 1 }} aria-labelledby="create-account-heading">
-        <div className="panel-head">
-          <div>
-            <h2 className="panel-title" id="create-account-heading">New account</h2>
-            <p className="panel-sub">Every account can read every dashboard page today. Role-based access will scope this down later.</p>
-          </div>
-        </div>
-
-        <form onSubmit={submit} aria-busy={busy} autoComplete="off">
+      <section className="panel reveal" style={{ ["--i" as string]: 1 }}>
+        <div className="panel-head"><div><h2 className="panel-title">New account</h2><p className="panel-sub">Share the password with the new user over a trusted channel.</p></div></div>
+        <form onSubmit={createUser} autoComplete="off">
           <div className="mapping">
             <div className="filter">
-              <label htmlFor="new-email">Email address</label>
-              <input
-                id="new-email" type="email" autoComplete="off"
-                maxLength={254} required
-                value={email} onChange={(e) => setEmail(e.target.value)}
-                disabled={busy} placeholder="colleague@umbc.edu"
-              />
+              <label htmlFor="new-email">Email</label>
+              <input id="new-email" type="email" maxLength={254} required value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="colleague@umbc.edu" />
             </div>
             <div className="filter">
-              <label htmlFor="new-password">Temporary password (12-128 characters)</label>
-              <div className="login-password">
-                <input
-                  id="new-password" type={visible ? "text" : "password"}
-                  autoComplete="new-password" minLength={12} maxLength={128} required
-                  value={password} onChange={(e) => setPassword(e.target.value)}
-                  disabled={busy}
-                />
-                <button
-                  type="button" className="login-reveal"
-                  onClick={() => setVisible(!visible)}
-                  aria-label={visible ? "Hide password" : "Show password"}
-                  aria-pressed={visible}
-                >{visible ? "Hide" : "Show"}</button>
+              <label htmlFor="new-pass">Temporary password (12+ chars)</label>
+              <input id="new-pass" type="password" minLength={12} maxLength={128} required value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+            </div>
+            <div className="filter">
+              <label htmlFor="new-role">Role</label>
+              <select id="new-role" value={newRole} onChange={(e) => setNewRole(e.target.value)}>
+                {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </div>
+            <div className="filter">
+              <label>Departments</label>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {departments.map((d) => (
+                  <label key={d.id} className="check-inline" style={{ margin: 0 }}>
+                    <input type="checkbox" checked={newDepts.includes(d.id)} onChange={(e) => setNewDepts(e.target.checked ? [...newDepts, d.id] : newDepts.filter((x) => x !== d.id))} />
+                    <span>{d.name}</span>
+                  </label>
+                ))}
               </div>
             </div>
-            <div className="filter">
-              <label htmlFor="new-password-confirm">Confirm password</label>
-              <input
-                id="new-password-confirm" type={visible ? "text" : "password"}
-                autoComplete="new-password" minLength={12} maxLength={128} required
-                value={confirm} onChange={(e) => setConfirm(e.target.value)}
-                disabled={busy}
-              />
-            </div>
           </div>
-
           <div className="upload-footer">
-            <span className="kpi-hint">
-              The password is hashed with Argon2id on the server; it's never shown again.
-              Pass it to the new user over a trusted channel and ask them to change it after first sign-in.
-            </span>
-            <button className="btn-primary" type="submit" disabled={busy}>
-              {busy ? "Creating…" : "Create account"}
-            </button>
+            <span className="kpi-hint">Admins can touch any department; contributors are scoped to the ones you pick; viewers see read-only aggregates only.</span>
+            <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Creating…" : "Create account"}</button>
           </div>
         </form>
       </section>
 
+      <section className="panel reveal" style={{ ["--i" as string]: 2, marginTop: 20 }}>
+        <div className="panel-head"><div><h2 className="panel-title">Users</h2><p className="panel-sub">{users.length} account{users.length === 1 ? "" : "s"}.</p></div></div>
+        <table className="data-table">
+          <thead><tr><th>Email</th><th>Role</th><th>Departments</th><th>Status</th><th aria-label="Actions"></th></tr></thead>
+          <tbody>
+            {users.map((u) => (
+              <tr key={u.id}>
+                <td>{u.email}</td>
+                <td>
+                  <select aria-label={`Role for ${u.email}`} value={u.role} onChange={(e) => changeRole(u, e.target.value)}>
+                    {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
+                  </select>
+                </td>
+                <td>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {departments.map((d) => (
+                      <label key={d.id} className="check-inline" style={{ margin: 0, fontSize: 12 }}>
+                        <input type="checkbox" aria-label={`${u.email} in ${d.name}`} checked={u.department_ids.includes(d.id)} onChange={(e) => toggleDept(u, d.id, e.target.checked)} />
+                        <span>{d.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                </td>
+                <td><StatusPill value={u.is_active ? "approved" : "rejected"} /></td>
+                <td>
+                  <button type="button" className="btn-ghost" onClick={() => toggleActive(u)}>{u.is_active ? "Deactivate" : "Reactivate"}</button>
+                  <button type="button" className="btn-ghost" onClick={() => resetPassword(u)}>Reset password</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
       <Toast toast={toast} onClose={() => setToast(null)} />
+
+      <ConfirmDialog
+        open={tempPassword !== null}
+        title={tempPassword ? `Temporary password for ${tempPassword.email}` : "Temporary password"}
+        description="Copy this now — it's not stored anywhere and won't be shown again. Give it to the user over a trusted channel."
+        confirmLabel="Done"
+        onConfirm={() => setTempPassword(null)}
+        onCancel={() => setTempPassword(null)}
+      >
+        <code style={{ display: "block", padding: 10, background: "var(--surface-2)", borderRadius: 6, fontSize: 15, letterSpacing: "0.04em" }}>
+          {tempPassword?.temp}
+        </code>
+      </ConfirmDialog>
     </>
   );
 }

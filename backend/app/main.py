@@ -35,6 +35,7 @@ from .config import CORS_ORIGINS, ENABLE_DOCS, REMINDERS_ENABLED, SMALL_CELL_THR
 from .database import Base, engine, get_db
 from .models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
 from .auth import User, require_admin, require_department, require_write, router as auth_router, current_user, require_browser_header
+from .admin import router as admin_router
 from .mapping_profiles import router as mapping_profiles_router
 from .schema_upgrades import ensure_columns
 from .sheets import router as sheets_router
@@ -86,6 +87,7 @@ app.include_router(uploads_router)
 app.include_router(stories_router)
 app.include_router(mapping_profiles_router)
 app.include_router(sheets_router)
+app.include_router(admin_router)
 
 # CORS = "which websites may call me".  Without this the browser blocks the
 # React app (port 5173) from talking to the API (port 8000).

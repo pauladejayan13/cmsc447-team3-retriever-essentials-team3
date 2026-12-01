@@ -123,6 +123,14 @@ export const api = {
   syncSheet: (body: { department_id: number; sheet_id: string; gid: string; profile_id?: number; mapping?: Record<string, string> }) =>
     csrfJSONBody<UploadResult>("/sheets/sync", "POST", body),
   exportUrl: (f: Filters) => BASE + "/export" + qs(f),
+  listAdminUsers: () => getJSON<AdminUser[]>("/admin/users"),
+  createAdminUser: (body: { email: string; password: string; role: string; department_ids: number[] }) =>
+    csrfJSONBody<AdminUser>("/admin/users", "POST", body),
+  updateAdminUser: (id: number, body: { role?: string; department_ids?: number[]; is_active?: boolean }) =>
+    csrfJSONBody<AdminUser>(`/admin/users/${id}`, "PATCH", body),
+  resetUserPassword: (id: number) =>
+    csrfJSONBody<{ email: string; temporary_password: string }>(`/admin/users/${id}/reset-password`, "POST"),
+  auditLog: (f: AuditFilters) => getJSON<AuditPage>("/admin/audit-log" + qs(f as unknown as Filters)),
 };
 
 export type MappingProfileRow = {
@@ -260,6 +268,25 @@ export type AuthUser = {
   is_admin: boolean;
   department_ids: number[];
 };
+
+// SCRUM-29/243 admin API
+export type AdminUser = {
+  id: number;
+  email: string;
+  role: "admin" | "contributor" | "viewer";
+  is_active: boolean;
+  department_ids: number[];
+};
+export type AuditRow = {
+  id: number;
+  action: string;
+  action_label: string;
+  user_email: string | null;
+  detail: string;
+  created_at: string | null;
+};
+export type AuditPage = { page: number; page_size: number; total: number; rows: AuditRow[]; actions: string[] };
+export type AuditFilters = { action?: string; user_id?: number; start?: string; end?: string; page?: number };
 
 async function authRequest<T>(path: string, body?: object): Promise<T> {
   let response: Response;

@@ -5,11 +5,13 @@ import Login from "./pages/Login";
 import Overview from "./pages/Overview";
 import Uploads from "./pages/Uploads";
 import Populations from "./pages/Populations";
+import Accounts from "./pages/Accounts";
 import RecordEntry from "./pages/RecordEntry";
 import Stories from "./pages/Stories";
+import AuditLogPage from "./pages/AuditLog";
 
 // The pages a user can open.  A string union keeps typos out: "uploadz" won't compile.
-type Page = "overview" | "record" | "uploads" | "stories" | "populations";
+type Page = "overview" | "record" | "uploads" | "stories" | "populations" | "accounts" | "audit";
 
 // Grouped nav — Insights are read-only views, Data is write paths, Content is
 // story moderation, Admin is user management. Matches how Michael thinks
@@ -27,6 +29,10 @@ const NAV_GROUPS: NavGroup[] = [
   ]},
   { id: "content", label: "Content", items: [
     { id: "stories", label: "Stories", icon: Icon.File },
+  ]},
+  { id: "admin", label: "Admin", adminOnly: true, items: [
+    { id: "accounts", label: "Accounts", icon: Icon.User },
+    { id: "audit",    label: "Audit log", icon: Icon.File },
   ]},
 ];
 
@@ -103,6 +109,8 @@ function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () =>
         {page === "uploads" && <Uploads departments={departments} user={user} />}
         {page === "stories" && <Stories departments={departments} user={user} />}
         {page === "populations" && <Populations />}
+        {page === "accounts" && user.is_admin && <Accounts departments={departments} />}
+        {page === "audit" && user.is_admin && <AuditLogPage />}
       </main>
     </div>
   );
@@ -126,7 +134,7 @@ function Sidebar({ page, onNavigate, user, logout, loggingOut }: { page: Page; o
       </div>
 
       <div>
-        {NAV_GROUPS.map((group) => (
+        {NAV_GROUPS.filter((g) => !g.adminOnly || user.is_admin).map((group) => (
           <div key={group.id} className="side-group">
             <p className="side-group-label">{group.label}</p>
             <nav className="nav" aria-label={group.label}>
