@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .auth import User, current_user, require_admin, require_browser_header
+from .auth import User, current_user, require_admin, require_browser_header, require_department, require_write
 from .database import get_db
 from .models import AuditLog, Department, Story
 
@@ -58,12 +58,13 @@ def _audit(db: Session, user: User, action: str, detail: str) -> None:
 def create_story(
     body: StoryCreate,
     db: Session = Depends(get_db),
-    user: User = Depends(current_user),
+    user: User = Depends(require_write),
 ) -> dict:
     if not body.no_pii_confirmed:
         raise HTTPException(422, "Please confirm the story contains no names or campus IDs.")
     if not db.get(Department, body.department_id):
         raise HTTPException(422, "Unknown department.")
+    require_department(db, user, body.department_id)
     story = Story(
         department_id=body.department_id,
         author_id=user.id,

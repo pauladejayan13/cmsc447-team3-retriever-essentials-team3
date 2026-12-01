@@ -32,6 +32,8 @@ const TEMPLATE_COLUMNS = [
 type Row = Record<string, string>;
 
 export default function Uploads({ departments, user }: { departments: Department[]; user: AuthUser }) {
+  // Contributors only see their assigned departments in write dropdowns.
+  const writable = user.is_admin ? departments : departments.filter((d) => user.department_ids.includes(d.id));
   const [deptId, setDeptId] = useState<string>("");
   const [file, setFile] = useState<File | null>(null);
   const [headers, setHeaders] = useState<string[]>([]);
@@ -268,7 +270,7 @@ export default function Uploads({ departments, user }: { departments: Department
             <label htmlFor="u-dept">Department</label>
             <select id="u-dept" value={deptId} onChange={(e) => setDeptId(e.target.value)}>
               <option value="">Select…</option>
-              {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              {writable.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>
           </div>
           <p className="kpi-hint" style={{ marginTop: 14 }}>
@@ -405,7 +407,7 @@ export default function Uploads({ departments, user }: { departments: Department
             <label htmlFor="agg-dept">Department</label>
             <select id="agg-dept" value={aggDept} onChange={(e) => setAggDept(e.target.value)}>
               <option value="">Select…</option>
-              {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              {writable.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>
           </div>
           <div className="filter">

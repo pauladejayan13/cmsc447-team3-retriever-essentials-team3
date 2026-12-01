@@ -34,7 +34,7 @@ from . import config, reminders
 from .config import CORS_ORIGINS, ENABLE_DOCS, REMINDERS_ENABLED, SMALL_CELL_THRESHOLD, USD_PER_LB
 from .database import Base, engine, get_db
 from .models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
-from .auth import User, require_admin, router as auth_router, current_user, require_browser_header
+from .auth import User, require_admin, require_department, require_write, router as auth_router, current_user, require_browser_header
 from .mapping_profiles import router as mapping_profiles_router
 from .schema_upgrades import ensure_columns
 from .sheets import router as sheets_router
@@ -442,7 +442,7 @@ class AggregateEntry(BaseModel):
 def create_aggregate_entry(
     entry: AggregateEntry,
     db: Session = Depends(get_db),
-    user: User = Depends(current_user),
+    user: User = Depends(require_write),
 ) -> dict:
     """Record a single aggregate total for a service that isn't tracked per
     student. Stored as one Interaction row (source="manual_aggregate", no
@@ -450,6 +450,7 @@ def create_aggregate_entry(
     dept = db.get(Department, entry.department_id)
     if not dept:
         raise HTTPException(422, "Unknown department.")
+    require_department(db, user, dept.id)
     name = entry.program.strip()
     unit = entry.unit.strip() or "visits"
     program, created = _get_or_create_program(db, dept, name, unit)
@@ -484,7 +485,7 @@ class InteractionEntry(BaseModel):
 def create_interaction_entry(
     entry: InteractionEntry,
     db: Session = Depends(get_db),
-    user: User = Depends(current_user),
+    user: User = Depends(require_write),
 ) -> dict:
     """One typed-in interaction. Student IDs are hashed via models.hash_student_id
     before touching the database; the audit row never includes the raw ID."""
@@ -494,6 +495,7 @@ def create_interaction_entry(
     dept = db.get(Department, entry.department_id)
     if not dept:
         raise HTTPException(422, "Unknown department.")
+    require_department(db, user, dept.id)
     name = entry.program.strip()
     unit = entry.unit.strip() or "visits"
     program, created = _get_or_create_program(db, dept, name, unit)

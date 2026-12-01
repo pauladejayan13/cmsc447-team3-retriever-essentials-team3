@@ -7,6 +7,8 @@ import { api, type AuthUser, type Department, type StoryRow } from "../api";
 import { ConfirmDialog, PageHeader, StatusPill, Toast, formatLocalDateTime, friendlyError, type ToastState } from "../ui";
 
 export default function Stories({ departments, user }: { departments: Department[]; user: AuthUser }) {
+  // Contributors only draft for departments they're assigned to; admins see all.
+  const writable = user.is_admin ? departments : departments.filter((d) => user.department_ids.includes(d.id));
   const [stories, setStories] = useState<StoryRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState>(null);
@@ -96,7 +98,7 @@ export default function Stories({ departments, user }: { departments: Department
             <label htmlFor="st-dept">Department</label>
             <select id="st-dept" value={deptId} onChange={(e) => setDeptId(e.target.value)}>
               <option value="">Select…</option>
-              {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              {writable.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>
           </div>
           <div className="filter">

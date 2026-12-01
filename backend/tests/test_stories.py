@@ -3,7 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select
 
-from app.auth import User, LoginSession, LoginAttempt, hasher
+from app.auth import User, UserDepartment, LoginSession, LoginAttempt, hasher
 from app.database import SessionLocal
 from app.main import app
 from app.models import AuditLog, Department, Story
@@ -30,12 +30,16 @@ def world():
         db.execute(delete(Story))
         db.execute(delete(LoginSession))
         db.execute(delete(LoginAttempt))
+        db.execute(delete(UserDepartment))
         db.execute(delete(User))
-        db.add_all([
-            User(email=AUTHOR, password_hash=hasher.hash(PW)),
-            User(email=ADMIN, password_hash=hasher.hash(PW), is_admin=True),
-            User(email=SECOND, password_hash=hasher.hash(PW)),
-        ])
+        author = User(email=AUTHOR, password_hash=hasher.hash(PW), role="contributor")
+        admin = User(email=ADMIN, password_hash=hasher.hash(PW), is_admin=True)
+        second = User(email=SECOND, password_hash=hasher.hash(PW), role="contributor")
+        db.add_all([author, admin, second]); db.flush()
+        # Contributors get every department so they can draft; admin bypasses.
+        for d_id in db.scalars(select(Department.id)).all():
+            db.add(UserDepartment(user_id=author.id, department_id=d_id))
+            db.add(UserDepartment(user_id=second.id, department_id=d_id))
         db.commit()
     author = TestClient(app)
     admin = TestClient(app)

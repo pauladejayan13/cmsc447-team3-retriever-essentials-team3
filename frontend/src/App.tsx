@@ -5,18 +5,17 @@ import Login from "./pages/Login";
 import Overview from "./pages/Overview";
 import Uploads from "./pages/Uploads";
 import Populations from "./pages/Populations";
-import Accounts from "./pages/Accounts";
 import RecordEntry from "./pages/RecordEntry";
 import Stories from "./pages/Stories";
 
 // The pages a user can open.  A string union keeps typos out: "uploadz" won't compile.
-type Page = "overview" | "record" | "uploads" | "stories" | "populations" | "accounts";
+type Page = "overview" | "record" | "uploads" | "stories" | "populations";
 
 // Grouped nav — Insights are read-only views, Data is write paths, Content is
 // story moderation, Admin is user management. Matches how Michael thinks
 // about the dashboard in conversation, not in the order a page was built.
 type NavItem = { id: Page; label: string; icon: () => JSX.Element };
-type NavGroup = { id: string; label: string; items: NavItem[] };
+type NavGroup = { id: string; label: string; adminOnly?: boolean; items: NavItem[] };
 const NAV_GROUPS: NavGroup[] = [
   { id: "insights", label: "Insights", items: [
     { id: "overview",    label: "Overview",    icon: Icon.Grid },
@@ -28,9 +27,6 @@ const NAV_GROUPS: NavGroup[] = [
   ]},
   { id: "content", label: "Content", items: [
     { id: "stories", label: "Stories", icon: Icon.File },
-  ]},
-  { id: "admin", label: "Admin", items: [
-    { id: "accounts", label: "Accounts", icon: Icon.User },
   ]},
 ];
 
@@ -103,11 +99,10 @@ function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () =>
           </div>
         )}
         {page === "overview" && <Overview departments={departments} />}
-        {page === "record" && <RecordEntry departments={departments} />}
+        {page === "record" && <RecordEntry departments={departments} user={user} />}
         {page === "uploads" && <Uploads departments={departments} user={user} />}
         {page === "stories" && <Stories departments={departments} user={user} />}
         {page === "populations" && <Populations />}
-        {page === "accounts" && <Accounts />}
       </main>
     </div>
   );

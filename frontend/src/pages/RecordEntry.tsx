@@ -7,10 +7,12 @@
 // Pantry visit as "attendees"). New program names keep the free-choice select.
 
 import { useEffect, useMemo, useState } from "react";
-import { api, type Department, type ProgramTotals } from "../api";
+import { api, type AuthUser, type Department, type ProgramTotals } from "../api";
 import { PageHeader, Toast, friendlyError, type ToastState } from "../ui";
 
-export default function RecordEntry({ departments }: { departments: Department[] }) {
+export default function RecordEntry({ departments, user }: { departments: Department[]; user: AuthUser }) {
+  // Contributors only see their assigned departments; admins see all.
+  const writable = user.is_admin ? departments : departments.filter((d) => user.department_ids.includes(d.id));
   const [deptId, setDeptId] = useState("");
   const [program, setProgram] = useState("");
   const [unit, setUnit] = useState("visits");
@@ -81,7 +83,7 @@ export default function RecordEntry({ departments }: { departments: Department[]
             <label htmlFor="rec-dept">Department</label>
             <select id="rec-dept" value={deptId} onChange={(e) => setDeptId(e.target.value)}>
               <option value="">Select…</option>
-              {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              {writable.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>
           </div>
           <div className="filter">

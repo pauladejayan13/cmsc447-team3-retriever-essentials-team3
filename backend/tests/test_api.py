@@ -27,7 +27,7 @@ def setup_module(_):
     with SessionLocal() as db:
         user = db.scalar(select(User).where(User.email == "metrics@example.test"))
         if not user:
-            db.add(User(email="metrics@example.test", password_hash=hasher.hash("metrics-test-password")))
+            db.add(User(email="metrics@example.test", password_hash=hasher.hash("metrics-test-password"), is_admin=True))
             db.commit()
     response = client.post("/auth/login", json={"email": "metrics@example.test", "password": "metrics-test-password"}, headers={"X-BNID-Request": "1"})
     assert response.status_code == 200

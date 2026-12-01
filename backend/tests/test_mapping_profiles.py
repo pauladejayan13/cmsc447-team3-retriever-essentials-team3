@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
-from app.auth import User, LoginSession, LoginAttempt, hasher
+from app.auth import User, UserDepartment, LoginSession, LoginAttempt, hasher
 from app.database import SessionLocal
 from app.main import app
 from app.models import AuditLog, Department, MappingProfile, Upload
@@ -33,12 +33,15 @@ def world():
         db.execute(delete(AuditLog))
         db.execute(delete(LoginSession))
         db.execute(delete(LoginAttempt))
+        db.execute(delete(UserDepartment))
         db.execute(delete(User))
-        db.add_all([
-            User(email=USER,  password_hash=hasher.hash(PW)),
-            User(email=OTHER, password_hash=hasher.hash(PW)),
-            User(email=ADMIN_EMAIL, password_hash=hasher.hash(PW), is_admin=True),
-        ])
+        me  = User(email=USER,  password_hash=hasher.hash(PW), role="contributor")
+        other = User(email=OTHER, password_hash=hasher.hash(PW), role="contributor")
+        admin = User(email=ADMIN_EMAIL, password_hash=hasher.hash(PW), is_admin=True)
+        db.add_all([me, other, admin]); db.flush()
+        for d_id in db.scalars(select(Department.id)).all():
+            db.add(UserDepartment(user_id=me.id,    department_id=d_id))
+            db.add(UserDepartment(user_id=other.id, department_id=d_id))
         db.commit()
     me = TestClient(app); other = TestClient(app); admin = TestClient(app)
     me.post("/auth/login", json={"email": USER, "password": PW}, headers=HEADERS)

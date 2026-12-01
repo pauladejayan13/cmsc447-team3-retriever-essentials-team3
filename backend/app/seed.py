@@ -177,7 +177,8 @@ def seed_demo_accounts(db) -> None:
         flag is forced back to the expected value (admin for admin@bnid.test,
         non-admin for contributor@bnid.test).
     """
-    from .auth import User, hasher  # local import; keeps seed importable without full app wiring
+    from .auth import User, UserDepartment, hasher  # local import; keeps seed importable without full app wiring
+    from sqlalchemy import delete as sa_delete
 
     if APP_ENV != "development":
         raise SystemExit(
@@ -191,17 +192,32 @@ def seed_demo_accounts(db) -> None:
         print("DEMO_PASSWORD must be 12-128 characters — skipping demo accounts.")
         return
 
-    for email, is_admin in [(DEMO_ADMIN_EMAIL, True), (DEMO_CONTRIBUTOR_EMAIL, False)]:
-        existing = db.scalar(select(User).where(User.email == email))
-        if existing:
-            existing.password_hash = hasher.hash(password)
-            existing.is_admin = is_admin
-            existing.is_active = True
+    # Admin keeps is_admin=True (mirrors role=admin for pre-SCRUM-30 callers).
+    # Contributor is scoped to Retriever Essentials per the sprint plan.
+    specs = [
+        (DEMO_ADMIN_EMAIL, "admin", True, None),
+        (DEMO_CONTRIBUTOR_EMAIL, "contributor", False, "Retriever Essentials"),
+    ]
+    for email, role, is_admin, dept_name in specs:
+        user = db.scalar(select(User).where(User.email == email))
+        if user:
+            user.password_hash = hasher.hash(password)
+            user.is_admin = is_admin
+            user.is_active = True
+            user.role = role
         else:
-            db.add(User(email=email, password_hash=hasher.hash(password), is_admin=is_admin))
+            user = User(email=email, password_hash=hasher.hash(password), is_admin=is_admin, role=role)
+            db.add(user)
+            db.flush()
+        # Reset the user's department assignments to match the spec on every run.
+        db.execute(sa_delete(UserDepartment).where(UserDepartment.user_id == user.id))
+        if dept_name:
+            dept_id = db.scalar(select(Department.id).where(Department.name == dept_name))
+            if dept_id:
+                db.add(UserDepartment(user_id=user.id, department_id=dept_id))
     db.commit()
     # NEVER print the password itself — only the fact that accounts are ready.
-    print(f"Demo accounts ready: {DEMO_ADMIN_EMAIL} (admin), {DEMO_CONTRIBUTOR_EMAIL}.")
+    print(f"Demo accounts ready: {DEMO_ADMIN_EMAIL} (admin), {DEMO_CONTRIBUTOR_EMAIL} (contributor, Retriever Essentials).")
 
 
 if __name__ == "__main__":                     # lets `python -m app.seed` work

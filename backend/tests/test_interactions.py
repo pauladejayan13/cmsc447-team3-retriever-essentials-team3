@@ -26,7 +26,7 @@ def client():
         db.execute(delete(LoginSession))
         db.execute(delete(LoginAttempt))
         db.execute(delete(User))
-        db.add(User(email=EMAIL, password_hash=hasher.hash(PASSWORD)))
+        db.add(User(email=EMAIL, password_hash=hasher.hash(PASSWORD), is_admin=True))
         db.commit()
     with TestClient(app) as browser:
         browser.post("/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=HEADERS)

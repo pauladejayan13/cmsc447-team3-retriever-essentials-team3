@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .auth import User, current_user, require_admin, require_browser_header
+from .auth import User, current_user, require_admin, require_browser_header, require_department, require_write
 from .database import get_db
 from .models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
 
@@ -254,12 +254,13 @@ def create_upload(
     mapping: str = Form(...),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    user: User = Depends(current_user),
+    user: User = Depends(require_write),
 ) -> dict:
     """Accept a mapped file, validate every row, and commit all-or-nothing."""
     dept = db.get(Department, department_id)
     if not dept:
         raise HTTPException(422, "Unknown department.")
+    require_department(db, user, dept.id)
 
     try:
         mapping_dict = json.loads(mapping)

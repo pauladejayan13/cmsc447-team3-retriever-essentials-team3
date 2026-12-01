@@ -174,11 +174,11 @@ export type AggregateEntry = {
 export type AggregateResult = { inserted: number; program_created: boolean; program: string; unit: string };
 
 // CSRF-protected JSON request used by state-changing endpoints without a body.
-async function csrfJSON<T>(path: string, method: "DELETE" | "POST"): Promise<T> {
+async function csrfJSON<T>(path: string, method: "DELETE" | "POST" | "PATCH"): Promise<T> {
   return csrfJSONBody<T>(path, method);
 }
 
-async function csrfJSONBody<T>(path: string, method: "DELETE" | "POST", body?: object): Promise<T> {
+async function csrfJSONBody<T>(path: string, method: "DELETE" | "POST" | "PATCH", body?: object): Promise<T> {
   let response: Response;
   try {
     response = await fetch(BASE + path, {
@@ -253,7 +253,13 @@ async function csrfMultipart<T>(path: string, parts: Record<string, string | Fil
 }
 
 
-export type AuthUser = { id: number; email: string; is_admin: boolean };
+export type AuthUser = {
+  id: number;
+  email: string;
+  role: "admin" | "contributor" | "viewer";
+  is_admin: boolean;
+  department_ids: number[];
+};
 
 async function authRequest<T>(path: string, body?: object): Promise<T> {
   let response: Response;

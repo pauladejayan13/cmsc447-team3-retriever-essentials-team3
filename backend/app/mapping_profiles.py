@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .auth import User, current_user, require_browser_header
+from .auth import User, current_user, require_browser_header, require_department, require_write
 from .database import get_db
 from .models import AuditLog, Department, MappingProfile
 from .uploads import REQUIRED_COLUMNS, VALID_TARGETS
@@ -68,10 +68,11 @@ def list_profiles(
 def upsert_profile(
     body: ProfileUpsert,
     db: Session = Depends(get_db),
-    user: User = Depends(current_user),
+    user: User = Depends(require_write),
 ) -> dict:
     if not db.get(Department, body.department_id):
         raise HTTPException(422, "Unknown department.")
+    require_department(db, user, body.department_id)
     _validate_mapping(body.mapping)
     existing = db.scalar(
         select(MappingProfile).where(
