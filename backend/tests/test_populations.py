@@ -147,3 +147,57 @@ def test_populations_small_cell_suppression(client):
 def test_populations_detail_rejects_unknown_tag(client):
     r = client.get("/metrics/populations?tag=nope")
     assert r.status_code == 422
+
+
+# ---- SCRUM-47/256 hotfix: blank cells + hyphen/space tag normalization ----
+
+def test_record_normalises_hyphenated_population_tag(client):
+    """SCRUM-256: 'First-gen' and 'first gen' must both land as 'first_gen'."""
+    for raw in ["First-gen", "first gen", "FIRST_GEN", "first_gen"]:
+        payload = {
+            "department_id": _service_dept_id(),
+            "program": "Pantry visit",
+            "unit": "lbs",
+            "occurred_on": "2026-09-15",
+            "quantity": 1.0,
+            "population_tag": raw,
+        }
+        r = client.post("/interactions", json=payload, headers=HEADERS)
+        assert r.status_code == 200, (raw, r.text)
+    with SessionLocal() as db:
+        rows = db.scalars(select(Interaction).order_by(Interaction.id.desc()).limit(4)).all()
+        assert all(r.population_tag == "first_gen" for r in rows), [r.population_tag for r in rows]
+
+
+def test_upload_blank_optional_cells_and_hyphenated_population_succeed(client):
+    """SCRUM-47/256: a sheet with blank student_id, blank population, AND a
+    'First-gen' / 'first gen' population in the mix must ingest; both values
+    land as 'first_gen', blank rows land as NULL."""
+    import io, json as _json
+    csv_bytes = (
+        "date,program,quantity,unit,student_id,population\n"
+        "2026-09-01,Pantry,1,lbs,,\n"                       # all optional blank
+        "2026-09-02,Pantry,2,lbs,AB10001,First-gen\n"       # hyphenated
+        "2026-09-03,Pantry,3,lbs,AB10002,first gen\n"       # space-separated
+        "2026-09-04,Pantry,4,lbs,AB10003,\n"                # blank population only
+    ).encode("utf-8")
+    mapping = {
+        "date": "date", "program": "program", "quantity": "quantity",
+        "unit": "unit", "student_id": "student_id", "population": "population",
+    }
+    r = client.post(
+        "/uploads",
+        data={"department_id": _service_dept_id(), "mapping": _json.dumps(mapping)},
+        files={"file": ("mixed.csv", io.BytesIO(csv_bytes), "text/csv")},
+        headers=HEADERS,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["inserted"] == 4
+
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(Interaction).order_by(Interaction.id.desc()).limit(4)
+        ).all()
+        tags = sorted((row.population_tag or "") for row in rows)
+        # Two first_gen rows + two blank rows.
+        assert tags == ["", "", "first_gen", "first_gen"], tags

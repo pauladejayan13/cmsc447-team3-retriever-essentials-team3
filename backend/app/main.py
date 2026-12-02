@@ -434,7 +434,7 @@ def _validate_population(tag: str | None) -> str | None:
     fixed POPULATION_TAGS list. Empty → None; bad value → 422."""
     if not tag:
         return None
-    cleaned = tag.strip().lower()
+    cleaned = tag.strip().lower().replace("-", "_").replace(" ", "_")
     if not cleaned:
         return None
     if cleaned not in POPULATION_TAGS:

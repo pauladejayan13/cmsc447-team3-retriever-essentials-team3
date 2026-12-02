@@ -58,10 +58,11 @@ class _Row(BaseModel):
     @classmethod
     def _coerce_population(cls, v: Any) -> Any:
         """SCRUM-256: fixed-list demographic tag, no free text ever reaches the DB."""
-        if v is None or v == "":
+        if v is None or v == "" or (isinstance(v, float) and v != v):  # v != v -> NaN (blank cell)
             return None
-        cleaned = str(v).strip().lower()
-        if not cleaned:
+        # Accept "First-gen" / "first gen" as "first_gen".
+        cleaned = str(v).strip().lower().replace("-", "_").replace(" ", "_")
+        if not cleaned or cleaned in {"nan", "none"}:
             return None
         if cleaned not in POPULATION_TAGS:
             raise ValueError(f"population must be one of {', '.join(POPULATION_TAGS)}")
@@ -98,7 +99,9 @@ def _detect_pii(df: "pd.DataFrame", max_findings: int = 50) -> list[dict]:
         # patterns don't false-positive on quantity-like columns that slipped past.
         series = df[col]
         for idx, raw in enumerate(series.astype(str).tolist(), start=1):
-            value = (raw or "").strip()
+            # pandas 3 keeps blanks as float NaN even after astype(str), so
+            # only strip real strings; anything else counts as empty.
+            value = raw.strip() if isinstance(raw, str) else ""
             if not value or value.lower() in {"nan", "none"}:
                 continue
             kind = None
