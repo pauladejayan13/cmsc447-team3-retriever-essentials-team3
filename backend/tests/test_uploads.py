@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select
 
-from app.auth import User, LoginSession, LoginAttempt, hasher
+from app.auth import User, UserDepartment, LoginSession, LoginAttempt, hasher
 from app.database import SessionLocal
 from app.main import app
 from app.models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
@@ -31,8 +31,17 @@ def client():
         db.execute(delete(AuditLog))
         db.execute(delete(LoginSession))
         db.execute(delete(LoginAttempt))
+        db.execute(delete(UserDepartment))
         db.execute(delete(User))
-        db.add(User(email=EMAIL, password_hash=hasher.hash(PASSWORD)))
+        from app import seed
+        if not db.scalar(select(Department.id)):
+            seed.run()
+        # Contributor with the service department so writes land but admin-only
+        # routes (SCRUM-253 delete) still 403 the way the negative tests expect.
+        u = User(email=EMAIL, password_hash=hasher.hash(PASSWORD), role="contributor")
+        db.add(u); db.flush()
+        for d_id in db.scalars(select(Department.id).where(Department.kind == "service")).all():
+            db.add(UserDepartment(user_id=u.id, department_id=d_id))
         db.commit()
     with TestClient(app) as browser:
         browser.post("/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=HEADERS)

@@ -12,3 +12,9 @@ dist/
 *.db-*
 .claude/
 logs/
+# Playwright
+frontend/test-results/
+frontend/playwright-report/
+frontend/playwright/.cache/
+# Locust
+loadtest/results*

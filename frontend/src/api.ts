@@ -1,15 +1,29 @@
 // api.ts — every call to the back end lives here, so components never build
 // URLs themselves.  If a route changes, this is the only file to edit.
 
+import { friendlyError } from "./ui";
+
 // These TypeScript types describe exactly what the FastAPI routes return
 // (see backend/app/main.py).  If the API changes shape, TypeScript will
 // complain here instead of the page silently breaking.
 export type Department = { id: number; name: string; kind: string };
 
+export type ProvenanceEntry = {
+  department: string;
+  latest_upload: string | null;
+};
+
 export type Summary = {
   interactions: number;
   total_quantity: number;
-  students_served: number | string;   // number, or "<5" when suppressed (BR-2)
+  students_served: number | string;
+  provenance: {
+    interactions: ProvenanceEntry[];
+    total_quantity: ProvenanceEntry[];
+    students_served: ProvenanceEntry[];
+    food_distributed: ProvenanceEntry[];
+    attendance: ProvenanceEntry[];
+  };
 };
 
 export type TrendPoint = { period: string; quantity: number; interactions: number };
@@ -95,10 +109,84 @@ export const api = {
   deleteUpload: (id: number) => csrfJSON<{ deleted: boolean; rows_removed: number }>(`/uploads/${id}`, "DELETE"),
   createAggregate: (entry: AggregateEntry) =>
     csrfJSONBody<AggregateResult>("/interactions/aggregate", "POST", entry),
+  createInteraction: (entry: InteractionEntry) =>
+    csrfJSONBody<AggregateResult>("/interactions", "POST", entry),
+  listStories: (status?: string, department_id?: number) => {
+    const p = new URLSearchParams();
+    if (status) p.set("status", status);
+    if (department_id) p.set("department_id", String(department_id));
+    const s = p.toString();
+    return getJSON<StoryRow[]>("/stories" + (s ? `?${s}` : ""));
+  },
+  populationTags: () => getJSON<PopulationTag[]>("/metrics/populations/tags"),
+  populations: (f: { tag?: string; start?: string; end?: string }) => {
+    const p = new URLSearchParams();
+    if (f.tag) p.set("tag", f.tag);
+    if (f.start) p.set("start", f.start);
+    if (f.end) p.set("end", f.end);
+    const s = p.toString();
+    return getJSON<PopulationsResponse>("/metrics/populations" + (s ? `?${s}` : ""));
+  },
+  createStory: (draft: StoryDraft) => csrfJSONBody<StoryRow>("/stories", "POST", draft),
+  submitStory: (id: number) => csrfJSONBody<StoryRow>(`/stories/${id}/submit`, "POST"),
+  approveStory: (id: number) => csrfJSONBody<StoryRow>(`/stories/${id}/approve`, "POST"),
+  rejectStory: (id: number, note: string) => csrfJSONBody<StoryRow>(`/stories/${id}/reject`, "POST", { note }),
+  listMappingProfiles: (department_id: number) => getJSON<MappingProfileRow[]>(`/mapping-profiles?department_id=${department_id}`),
+  saveMappingProfile: (p: { department_id: number; name: string; mapping: Record<string, string> }) =>
+    csrfJSONBody<MappingProfileRow>("/mapping-profiles", "POST", p),
+  deleteMappingProfile: (id: number) => csrfJSONBody<{ deleted: boolean; id: number }>(`/mapping-profiles/${id}`, "DELETE"),
+  syncSheet: (body: { department_id: number; sheet_id: string; gid: string; profile_id?: number; mapping?: Record<string, string> }) =>
+    csrfJSONBody<UploadResult>("/sheets/sync", "POST", body),
   exportUrl: (f: Filters) => BASE + "/export" + qs(f),
+  listAdminUsers: () => getJSON<AdminUser[]>("/admin/users"),
+  createAdminUser: (body: { email: string; password: string; role: string; department_ids: number[] }) =>
+    csrfJSONBody<AdminUser>("/admin/users", "POST", body),
+  updateAdminUser: (id: number, body: { role?: string; department_ids?: number[]; is_active?: boolean }) =>
+    csrfJSONBody<AdminUser>(`/admin/users/${id}`, "PATCH", body),
+  resetUserPassword: (id: number) =>
+    csrfJSONBody<{ email: string; temporary_password: string }>(`/admin/users/${id}/reset-password`, "POST"),
+  auditLog: (f: AuditFilters) => getJSON<AuditPage>("/admin/audit-log" + qs(f as unknown as Filters)),
 };
 
-// SCRUM-244: one-off aggregate total for a service that isn't tracked per visit.
+export type MappingProfileRow = {
+  id: number;
+  department_id: number;
+  name: string;
+  mapping: Record<string, string>;
+  created_by: number;
+  created_at: string;
+};
+
+// SCRUM-42/43 story types.
+export type StoryDraft = { department_id: number; title: string; body: string; no_pii_confirmed: boolean };
+export type StoryRow = {
+  id: number;
+  department_id: number;
+  author_id: number;
+  author_email: string | null;
+  title: string;
+  body: string;
+  status: "draft" | "pending" | "approved" | "rejected";
+  review_note: string | null;
+  reviewed_by: number | null;
+  reviewer_email: string | null;
+  created_at: string | null;
+  submitted_at: string | null;
+  reviewed_at: string | null;
+};
+
+// SCRUM-32/256: one typed-in interaction. student_id (if any) is hashed on the server.
+export type InteractionEntry = {
+  department_id: number;
+  program: string;
+  unit: string;
+  occurred_on: string;
+  quantity: number;
+  student_id?: string;
+  population_tag?: string;
+};
+
+// SCRUM-244/256: one-off aggregate total for a service that isn't tracked per visit.
 export type AggregateEntry = {
   department_id: number;
   program: string;
@@ -106,15 +194,29 @@ export type AggregateEntry = {
   occurred_on: string;
   quantity: number;
   note?: string;
+  population_tag?: string;
 };
+
+// SCRUM-240/256 population types.
+export type PopulationTag = { tag: string; label: string };
+export type PopulationDeptRow = { department: string; students: number | string; interactions: number };
+export type PopulationsSummary = { tags: { tag: string; label: string; headcount: number | string; interactions: number }[] };
+export type PopulationDetail = {
+  tag: string;
+  label: string;
+  headcount: number | string;
+  interactions: number;
+  by_department: PopulationDeptRow[];
+};
+export type PopulationsResponse = PopulationsSummary | PopulationDetail;
 export type AggregateResult = { inserted: number; program_created: boolean; program: string; unit: string };
 
 // CSRF-protected JSON request used by state-changing endpoints without a body.
-async function csrfJSON<T>(path: string, method: "DELETE" | "POST"): Promise<T> {
+async function csrfJSON<T>(path: string, method: "DELETE" | "POST" | "PATCH"): Promise<T> {
   return csrfJSONBody<T>(path, method);
 }
 
-async function csrfJSONBody<T>(path: string, method: "DELETE" | "POST", body?: object): Promise<T> {
+async function csrfJSONBody<T>(path: string, method: "DELETE" | "POST" | "PATCH", body?: object): Promise<T> {
   let response: Response;
   try {
     response = await fetch(BASE + path, {
@@ -135,10 +237,12 @@ async function csrfJSONBody<T>(path: string, method: "DELETE" | "POST", body?: o
   if (!response.ok) {
     let detail: unknown;
     try { detail = (await response.json()).detail; } catch { /* non-JSON body */ }
-    if (typeof detail === "string") throw new Error(detail);
+    if (typeof detail === "string") throw new Error(friendlyError(detail));
     if (Array.isArray(detail) && detail.length > 0 && typeof detail[0] === "object") {
       const first = detail[0] as { msg?: string; loc?: unknown[] };
-      throw new Error(`${first.msg ?? "Validation failed"}${first.loc ? ` (${first.loc.join(".")})` : ""}`);
+      // Map any field name in loc or msg to a friendly label via friendlyError.
+      const loc = Array.isArray(first.loc) ? first.loc.join(".") : "";
+      throw new Error(friendlyError(`${first.msg ?? "Validation failed"}${loc ? ` (${loc})` : ""}`));
     }
     throw new Error(`Request failed (${response.status}).`);
   }
@@ -168,16 +272,24 @@ async function csrfMultipart<T>(path: string, parts: Record<string, string | Fil
   if (!response.ok) {
     let detail: unknown;
     try { detail = (await response.json()).detail; } catch { /* non-JSON body */ }
-    if (typeof detail === "string") throw new Error(detail);
+    if (typeof detail === "string") throw new Error(friendlyError(detail));
     // Our per-row errors come as {message, errors: [{row, field, error}]}.
+    // PII blocks come as {message, pii: [{row, column, kind, sample}]}.
     if (detail && typeof detail === "object" && "message" in (detail as object)) {
-      const d = detail as { message: string; errors?: { row: number; field: string; error: string }[] };
+      const d = detail as { message: string; errors?: { row: number; field: string; error: string }[]; pii?: { row: number; column: string; kind: string; sample: string }[] };
+      if (d.pii && d.pii.length) {
+        const cols = Array.from(new Set(d.pii.map((p) => p.column))).join(", ");
+        const kinds = Array.from(new Set(d.pii.map((p) => p.kind))).join(", ");
+        throw new Error(`${d.message} Columns: ${cols}. Looks like: ${kinds}.`);
+      }
       const first = d.errors?.[0];
       throw new Error(first ? `${d.message} First: row ${first.row} ${first.field} — ${first.error}` : d.message);
     }
     if (Array.isArray(detail) && detail.length > 0 && typeof detail[0] === "object") {
       const first = detail[0] as { msg?: string; loc?: unknown[] };
-      throw new Error(`${first.msg ?? "Validation failed"}${first.loc ? ` (${first.loc.join(".")})` : ""}`);
+      // Map any field name in loc or msg to a friendly label via friendlyError.
+      const loc = Array.isArray(first.loc) ? first.loc.join(".") : "";
+      throw new Error(friendlyError(`${first.msg ?? "Validation failed"}${loc ? ` (${loc})` : ""}`));
     }
     throw new Error(`Request failed (${response.status}).`);
   }
@@ -185,7 +297,32 @@ async function csrfMultipart<T>(path: string, parts: Record<string, string | Fil
 }
 
 
-export type AuthUser = { id: number; email: string; is_admin: boolean };
+export type AuthUser = {
+  id: number;
+  email: string;
+  role: "admin" | "contributor" | "viewer";
+  is_admin: boolean;
+  department_ids: number[];
+};
+
+// SCRUM-29/243 admin API
+export type AdminUser = {
+  id: number;
+  email: string;
+  role: "admin" | "contributor" | "viewer";
+  is_active: boolean;
+  department_ids: number[];
+};
+export type AuditRow = {
+  id: number;
+  action: string;
+  action_label: string;
+  user_email: string | null;
+  detail: string;
+  created_at: string | null;
+};
+export type AuditPage = { page: number; page_size: number; total: number; rows: AuditRow[]; actions: string[] };
+export type AuditFilters = { action?: string; user_id?: number; start?: string; end?: string; page?: number };
 
 async function authRequest<T>(path: string, body?: object): Promise<T> {
   let response: Response;
@@ -210,7 +347,7 @@ async function authRequest<T>(path: string, body?: object): Promise<T> {
       // Pydantic validation (bad email, short password, …) or our custom 422 message.
       let detail: unknown;
       try { detail = (await response.json()).detail; } catch { /* fall through */ }
-      if (typeof detail === "string") throw new Error(detail);
+      if (typeof detail === "string") throw new Error(friendlyError(detail));
       throw new Error("Check the email format and use a password of 12-128 characters.");
     }
     throw new Error("Unable to sign in. Please try again or contact your dashboard administrator.");

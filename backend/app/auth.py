@@ -12,10 +12,10 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError, InvalidHashError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, delete, select
+from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, delete, false, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from .config import APP_ENV
+from .config import ALLOW_SELF_SIGNUP, APP_ENV
 from .database import Base, get_db
 
 COOKIE = "bnid_session"
@@ -34,8 +34,20 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(254), unique=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    # shortcut: minimal admin flag for SCRUM-253. Replace with the role model in SCRUM-236.
-    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # SCRUM-30: central role. "admin" (Dean's office, everything),
+    # "contributor" (department-scoped writes), "viewer" (read-only aggregates).
+    # is_admin stays as a mirrored flag so older callers keep working.
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="contributor", server_default="contributor")
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class UserDepartment(Base):
+    """SCRUM-236: a user's department membership. Contributors can only write
+    (upload / record / draft stories / save mapping profiles) inside one of
+    these; admins bypass the check. Viewers never write anywhere."""
+    __tablename__ = "user_departments"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id", ondelete="CASCADE"), primary_key=True)
 
 
 class LoginSession(Base):
@@ -67,8 +79,22 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def user_info(user: User):
-    return {"id": user.id, "email": user.email, "is_admin": bool(user.is_admin)}
+def user_department_ids(db: Session, user: "User") -> list[int]:
+    """Department IDs this user may write to. Empty list = no writes.
+    Admins return []; callers check role == 'admin' to bypass dept gating."""
+    return list(db.scalars(
+        select(UserDepartment.department_id).where(UserDepartment.user_id == user.id)
+    ).all())
+
+
+def user_info(user: User, department_ids: list[int] | None = None):
+    return {
+        "id": user.id,
+        "email": user.email,
+        "role": user.role or ("admin" if user.is_admin else "contributor"),
+        "is_admin": bool(user.is_admin) or user.role == "admin",
+        "department_ids": department_ids or [],
+    }
 
 
 def require_browser_header(request: Request):
@@ -93,10 +119,40 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     return user
 
 
-def require_admin(user: User = Depends(current_user)) -> User:
-    if not user.is_admin:
-        raise HTTPException(403, "Admin access required.")
-    return user
+def _effective_role(user: User) -> str:
+    """is_admin=True wins so callers created before SCRUM-30 stay admins even
+    if their row still carries the default role='contributor'."""
+    if user.is_admin:
+        return "admin"
+    return user.role if user.role in {"admin", "contributor", "viewer"} else "contributor"
+
+
+def require_role(*allowed: str):
+    """Central authorization dependency (SCRUM-30). Use via
+    `Depends(require_role('admin'))` on admin-only routes and
+    `Depends(require_role('admin', 'contributor'))` on write paths."""
+    def check(user: User = Depends(current_user)) -> User:
+        if _effective_role(user) not in allowed:
+            raise HTTPException(403, "You don't have permission to do that.")
+        return user
+    return check
+
+
+# Named shortcuts so callers read like English + old require_admin keeps working.
+require_admin = require_role("admin")
+require_write = require_role("admin", "contributor")
+require_any   = require_role("admin", "contributor", "viewer")
+
+
+def require_department(db: Session, user: User, department_id: int) -> None:
+    """SCRUM-236: contributors can only touch their own departments. Admins
+    bypass. Viewers fall through here — writes are already blocked by
+    require_write, so this function is only called on write paths."""
+    if _effective_role(user) == "admin":
+        return
+    assigned = set(user_department_ids(db, user))
+    if department_id not in assigned:
+        raise HTTPException(403, "You're not assigned to this department.")
 
 
 @router.post("/login", dependencies=[Depends(require_browser_header)])
@@ -133,19 +189,20 @@ def login(body: Credentials, request: Request, response: Response, db: Session =
         db.execute(delete(LoginAttempt).where(LoginAttempt.client_key == client_key))
         db.commit()
     response.set_cookie(COOKIE, token, httponly=True, secure=APP_ENV == "production", samesite="strict", path="/")
-    return user_info(user)
+    return user_info(user, user_department_ids(db, user))
 
 
 @router.get("/me")
-def me(user: User = Depends(current_user)):
-    return user_info(user)
+def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return user_info(user, user_department_ids(db, user))
 
 
 @router.post("/register", dependencies=[Depends(require_browser_header)])
 def register(body: NewAccount, request: Request, response: Response, db: Session = Depends(get_db)):
-    # Signup is open to anyone who can reach the dashboard, but Argon2id hashing,
-    # the CSRF header, password strength, and per-IP rate limiting still apply.
-    # All accounts share the same access until roles land (SCRUM-236).
+    # Self-signup is only allowed when ALLOW_SELF_SIGNUP is true — in prod the
+    # admin UI (SCRUM-29) is the only way to create an account.
+    if not ALLOW_SELF_SIGNUP:
+        raise HTTPException(403, "Self-signup is turned off. Ask an admin to create your account.")
     email = body.email.strip().lower()
     local, _, domain = email.partition("@")
     if not local or not domain:
@@ -164,7 +221,9 @@ def register(body: NewAccount, request: Request, response: Response, db: Session
             db.add(LoginAttempt(client_key=client_key, attempted_at=now))
             db.commit()
             raise HTTPException(409, "An account with that email already exists.")
-        created = User(email=email, password_hash=hasher.hash(body.password))
+        # Self-signups land as role=contributor with NO department assignments
+        # until an admin assigns them via /admin/users.
+        created = User(email=email, password_hash=hasher.hash(body.password), role="contributor")
         db.add(created)
         db.add(LoginAttempt(client_key=client_key, attempted_at=now))
         db.flush()
@@ -174,7 +233,7 @@ def register(body: NewAccount, request: Request, response: Response, db: Session
         db.commit()
         db.refresh(created)
     response.set_cookie(COOKIE, token, httponly=True, secure=APP_ENV == "production", samesite="strict", path="/")
-    return user_info(created)
+    return user_info(created, [])
 
 
 @router.post("/logout", dependencies=[Depends(require_browser_header)])

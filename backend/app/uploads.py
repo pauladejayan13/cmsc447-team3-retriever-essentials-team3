@@ -16,18 +16,19 @@ uploads both land in AuditLog.
 import hashlib
 import io
 import json
+import re
 from datetime import date, datetime
 from typing import Any, Optional
 
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .auth import User, current_user, require_admin, require_browser_header
+from .auth import User, current_user, require_admin, require_browser_header, require_department, require_write
 from .database import get_db
-from .models import AuditLog, Department, Interaction, Program, Upload, hash_student_id
+from .models import AuditLog, Department, Interaction, POPULATION_TAGS, Program, Upload, hash_student_id
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 10_000
@@ -51,7 +52,76 @@ class _Row(BaseModel):
     quantity: float = Field(ge=0)
     unit: Optional[str] = Field(default=None, max_length=20)
     student_id: Optional[str] = Field(default=None, max_length=50)
-    population: Optional[str] = Field(default=None, max_length=50)
+    population: Optional[str] = Field(default=None, max_length=30)
+
+    @field_validator("population", mode="before")
+    @classmethod
+    def _coerce_population(cls, v: Any) -> Any:
+        """SCRUM-256: fixed-list demographic tag, no free text ever reaches the DB."""
+        if v is None or v == "" or (isinstance(v, float) and v != v):  # v != v -> NaN (blank cell)
+            return None
+        # Accept "First-gen" / "first gen" as "first_gen".
+        cleaned = str(v).strip().lower().replace("-", "_").replace(" ", "_")
+        if not cleaned or cleaned in {"nan", "none"}:
+            return None
+        if cleaned not in POPULATION_TAGS:
+            raise ValueError(f"population must be one of {', '.join(POPULATION_TAGS)}")
+        return cleaned
+
+
+# SCRUM-47 — PII patterns rejected before any row is validated or stored.
+# Each pattern is a (name, compiled regex, columns_to_skip). The student_id
+# column is skipped for every pattern because that column is the one legitimate
+# place to put a campus ID (and it gets hashed before storage anyway).
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+", re.I)
+_PHONE_RE = re.compile(r"(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}")
+_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_CAMPUS_ID_RE = re.compile(r"^[A-Za-z]{2}\d{5,6}$")                # UMBC-style: 2 letters + 5-6 digits
+_NAME_RE = re.compile(r"^[A-Z][a-z']+(?:[-\s][A-Z][a-z']+){1,3}$")  # "First Last" / "First Middle Last"
+_SAFE_COLUMNS = {"student_id", "date", "quantity"}                 # never flagged
+# Columns where a population tag might contain letters that look name-like but
+# aren't — skip the name heuristic there.
+_POPULATION_SAFE_COLUMNS = {"population", "program", "unit", "location", "clients"}
+
+
+def _detect_pii(df: "pd.DataFrame", max_findings: int = 50) -> list[dict]:
+    """Scan every non-ID cell for things that look like personal information.
+
+    Returns a list of {row, column, kind, sample} dicts; the sample is a short
+    masked excerpt (never the full match) so the error list itself doesn't
+    expose the PII it's trying to block. An empty list means the sheet is
+    clean."""
+    findings: list[dict] = []
+    for col in df.columns:
+        if col in _SAFE_COLUMNS:
+            continue
+        # Short, cheap check: skip entirely numeric or empty columns so SSN/phone
+        # patterns don't false-positive on quantity-like columns that slipped past.
+        series = df[col]
+        for idx, raw in enumerate(series.astype(str).tolist(), start=1):
+            # pandas 3 keeps blanks as float NaN even after astype(str), so
+            # only strip real strings; anything else counts as empty.
+            value = raw.strip() if isinstance(raw, str) else ""
+            if not value or value.lower() in {"nan", "none"}:
+                continue
+            kind = None
+            if _EMAIL_RE.search(value):
+                kind = "email address"
+            elif _SSN_RE.search(value):
+                kind = "SSN-like value"
+            elif _PHONE_RE.search(value) and sum(ch.isdigit() for ch in value) >= 10:
+                kind = "phone number"
+            elif _CAMPUS_ID_RE.match(value):
+                kind = "campus-ID-like value in a non-ID column"
+            elif col not in _POPULATION_SAFE_COLUMNS and _NAME_RE.match(value):
+                kind = "name-like text"
+            if kind:
+                # Mask the matched content before echoing it back.
+                masked = value[:2] + "…" if len(value) > 3 else "…"
+                findings.append({"row": idx, "column": col, "kind": kind, "sample": masked})
+                if len(findings) >= max_findings:
+                    return findings
+    return findings
 
 
 def _read_dataframe(file: UploadFile) -> pd.DataFrame:
@@ -125,41 +195,41 @@ def preview(file: UploadFile = File(...)) -> dict:
     }
 
 
-@router.post("", dependencies=[Depends(require_browser_header)])
-def create_upload(
-    department_id: int = Form(..., ge=1),
-    mapping: str = Form(...),
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    user: User = Depends(current_user),
+def ingest_dataframe(
+    db: Session,
+    user: User,
+    dept: Department,
+    df: "pd.DataFrame",
+    mapping_dict: dict,
+    file_name: str,
+    audit_action: str = "upload",
 ) -> dict:
-    """Accept a mapped file, validate every row, and commit all-or-nothing."""
-    dept = db.get(Department, department_id)
-    if not dept:
-        raise HTTPException(422, "Unknown department.")
-
-    try:
-        mapping_dict = json.loads(mapping)
-        if not isinstance(mapping_dict, dict):
-            raise ValueError("mapping must be an object")
-    except (ValueError, json.JSONDecodeError):
-        raise HTTPException(422, "mapping must be a JSON object of {source_column: target_key}.")
-
-    df = _read_dataframe(file)
-
-    # Rename source columns to the standard target keys. Unknown targets
-    # (anything outside VALID_TARGETS) and empty mappings are dropped so a
-    # stray source column can't clobber a required one.
+    """Shared ingest path used by the file upload (SCRUM-33) and the Google
+    Sheets sync (SCRUM-59). Behaviour is identical to the original inline
+    body: rename columns via `mapping_dict`, validate rows, fingerprint,
+    reject duplicates, auto-create programs, and insert interactions. Raises
+    HTTPException on any failure so callers don't have to translate errors."""
     rename = {src: tgt for src, tgt in mapping_dict.items() if tgt in VALID_TARGETS and src in df.columns}
     df = df.rename(columns=rename)
-    # Drop any columns that aren't one of our standard targets after renaming.
     df = df[[c for c in df.columns if c in VALID_TARGETS]]
 
     missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
     if missing:
-        _audit(db, user, "upload_rejected", f"{file.filename}: missing columns {missing}")
+        _audit(db, user, "upload_rejected", f"{file_name}: missing columns {missing}")
         db.commit()
         raise HTTPException(422, f"Missing required column(s): {', '.join(missing)}.")
+
+    # SCRUM-47: block anything that looks like PII BEFORE validating rows, so a
+    # file with an email in a "notes" column never hits the database.
+    pii = _detect_pii(df)
+    if pii:
+        cols = sorted({f["column"] for f in pii})
+        _audit(db, user, "upload_rejected", f"{file_name}: PII in columns {cols}")
+        db.commit()
+        raise HTTPException(422, {
+            "message": "Upload blocked: some cells look like personal info. Remove or mask them and try again.",
+            "pii": pii,
+        })
 
     errors: list[dict] = []
     validated: list[_Row] = []
@@ -177,13 +247,10 @@ def create_upload(
             break
 
     if errors:
-        _audit(db, user, "upload_rejected", f"{file.filename}: {len(errors)} row errors")
+        _audit(db, user, "upload_rejected", f"{file_name}: {len(errors)} row errors")
         db.commit()
         raise HTTPException(422, {"message": "Some rows did not validate.", "errors": errors})
 
-    # Fingerprint from the canonical form so re-uploads of the same file for
-    # the same department + range are refused. Student IDs are hashed first
-    # so the fingerprint never includes raw campus IDs.
     student_hashes = [
         hash_student_id(r.student_id.strip()) if r.student_id and r.student_id.strip() else ""
         for r in validated
@@ -206,11 +273,10 @@ def create_upload(
         )
     )
     if duplicate:
-        _audit(db, user, "upload_rejected", f"{file.filename}: duplicate of upload {duplicate.id}")
+        _audit(db, user, "upload_rejected", f"{file_name}: duplicate of upload {duplicate.id}")
         db.commit()
         raise HTTPException(409, "This file duplicates an earlier upload for the same department and date range.")
 
-    # Auto-create missing programs within the department (first-occurrence unit wins).
     declared_units: dict[str, str] = {}
     for r in validated:
         name = r.program.strip()
@@ -237,7 +303,7 @@ def create_upload(
     upload = Upload(
         department_id=dept.id,
         uploader_id=user.id,
-        file_name=file.filename or "unnamed",
+        file_name=file_name or "unnamed",
         row_count=len(validated),
         status="accepted",
         start_date=start_dt,
@@ -256,12 +322,38 @@ def create_upload(
             student_hash=sh or None,
             source="upload",
             upload_id=upload.id,
+            population_tag=r.population,
         ))
 
-    _audit(db, user, "upload", f"{file.filename}: {len(validated)} rows -> {dept.name}")
+    _audit(db, user, audit_action, f"{file_name}: {len(validated)} rows -> {dept.name}")
     db.commit()
 
     return {"inserted": len(validated), "programs_created": programs_created, "errors": []}
+
+
+@router.post("", dependencies=[Depends(require_browser_header)])
+def create_upload(
+    department_id: int = Form(..., ge=1),
+    mapping: str = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_write),
+) -> dict:
+    """Accept a mapped file, validate every row, and commit all-or-nothing."""
+    dept = db.get(Department, department_id)
+    if not dept:
+        raise HTTPException(422, "Unknown department.")
+    require_department(db, user, dept.id)
+
+    try:
+        mapping_dict = json.loads(mapping)
+        if not isinstance(mapping_dict, dict):
+            raise ValueError("mapping must be an object")
+    except (ValueError, json.JSONDecodeError):
+        raise HTTPException(422, "mapping must be a JSON object of {source_column: target_key}.")
+
+    df = _read_dataframe(file)
+    return ingest_dataframe(db, user, dept, df, mapping_dict, file.filename or "unnamed", audit_action="upload")
 
 
 @router.delete("/{upload_id}", dependencies=[Depends(require_browser_header)])

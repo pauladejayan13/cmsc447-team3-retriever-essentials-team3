@@ -1,14 +1,42 @@
 import { useEffect, useState } from "react";
 import { api, auth, AuthUser, Department } from "./api";
-import { Icon } from "./ui";
+import { Icon, RoleBadge } from "./ui";
 import Login from "./pages/Login";
 import Overview from "./pages/Overview";
 import Uploads from "./pages/Uploads";
 import Populations from "./pages/Populations";
 import Accounts from "./pages/Accounts";
+import DepartmentPage from "./pages/Department";
+import RecordEntry from "./pages/RecordEntry";
+import Stories from "./pages/Stories";
+import AuditLogPage from "./pages/AuditLog";
 
 // The pages a user can open.  A string union keeps typos out: "uploadz" won't compile.
-type Page = "overview" | "uploads" | "populations" | "accounts";
+type Page = "overview" | "department" | "record" | "uploads" | "stories" | "populations" | "accounts" | "audit";
+
+// Grouped nav — Insights are read-only views, Data is write paths, Content is
+// story moderation, Admin is user management. Matches how Michael thinks
+// about the dashboard in conversation, not in the order a page was built.
+type NavItem = { id: Page; label: string; icon: () => JSX.Element };
+type NavGroup = { id: string; label: string; adminOnly?: boolean; writersOnly?: boolean; items: NavItem[] };
+const NAV_GROUPS: NavGroup[] = [
+  { id: "insights", label: "Insights", items: [
+    { id: "overview",    label: "Overview",    icon: Icon.Grid },
+    { id: "department",  label: "My department", icon: Icon.Users },
+    { id: "populations", label: "Populations", icon: Icon.Users },
+  ]},
+  { id: "data", label: "Data", writersOnly: true, items: [
+    { id: "record",  label: "Record a visit", icon: Icon.Pulse },
+    { id: "uploads", label: "Uploads",        icon: Icon.Upload },
+  ]},
+  { id: "content", label: "Content", items: [
+    { id: "stories", label: "Stories", icon: Icon.File },
+  ]},
+  { id: "admin", label: "Admin", adminOnly: true, items: [
+    { id: "accounts", label: "Accounts", icon: Icon.User },
+    { id: "audit",    label: "Audit log", icon: Icon.File },
+  ]},
+];
 
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -54,7 +82,11 @@ export default function App() {
 }
 
 function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () => void; loggingOut: boolean }) {
-  const [page, setPage] = useState<Page>("overview");                 // which page is showing
+  // SCRUM-36: contributors land on their own department dashboard; admins get
+  // Overview. Viewer-only accounts also start on Overview.
+  const [page, setPage] = useState<Page>(
+    user.role === "contributor" && user.department_ids.length > 0 ? "department" : "overview",
+  );
   const [departments, setDepartments] = useState<Department[]>([]);   // shared by Overview + Uploads
   const [error, setError] = useState<string | null>(null);
 
@@ -62,6 +94,10 @@ function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () =>
   useEffect(() => {
     api.departments().then(setDepartments).catch((e) => setError(String(e)));
   }, []);
+
+  // Scroll to top on page change so the sidebar stays reachable at mobile
+  // widths (at <=400 px the sidebar lives at the top of the document).
+  useEffect(() => { window.scrollTo(0, 0); }, [page]);
 
   return (
     <div className="app">
@@ -75,28 +111,25 @@ function Dashboard({ user, logout, loggingOut }: { user: AuthUser; logout: () =>
           </div>
         )}
         {page === "overview" && <Overview departments={departments} />}
+        {page === "department" && <DepartmentPage departments={departments} user={user} initialDepartmentId={user.department_ids[0]} />}
+        {page === "record" && <RecordEntry departments={departments} user={user} />}
         {page === "uploads" && <Uploads departments={departments} user={user} />}
+        {page === "stories" && <Stories departments={departments} user={user} />}
         {page === "populations" && <Populations />}
-        {page === "accounts" && <Accounts />}
+        {page === "accounts" && user.is_admin && <Accounts departments={departments} />}
+        {page === "audit" && user.is_admin && <AuditLogPage />}
       </main>
     </div>
   );
 }
 
 /* ============================================================
-   Sidebar — same markup as before, but the items are now buttons
-   that switch pages instead of dead links.
+   Sidebar — grouped nav (Insights / Data / Content / Admin), quiet
+   active state, user block with email + role badge + log-out.
    ============================================================ */
 
 function Sidebar({ page, onNavigate, user, logout, loggingOut }: { page: Page; onNavigate: (p: Page) => void; user: AuthUser; logout: () => void; loggingOut: boolean }) {
-  // One nav entry per page: label, icon, and which Page it opens.
-  const items: { id: Page; label: string; icon: () => JSX.Element }[] = [
-    { id: "overview", label: "Overview", icon: Icon.Grid },
-    { id: "uploads", label: "Uploads", icon: Icon.Upload },
-    { id: "populations", label: "Populations", icon: Icon.Users },
-    { id: "accounts", label: "Accounts", icon: Icon.User },
-  ];
-
+  const initial = (user.email || "?").trim().charAt(0).toUpperCase();
   return (
     <aside className="sidebar" aria-label="Primary">
       <div className="brand">
@@ -108,28 +141,37 @@ function Sidebar({ page, onNavigate, user, logout, loggingOut }: { page: Page; o
       </div>
 
       <div>
-        <p className="side-section-label">Workspace</p>
-        <nav className="nav" aria-label="Sections">
-          {items.map((it) => (
-            <button
-              key={it.id}
-              type="button"
-              className={"nav-item" + (page === it.id ? " is-active" : "")}
-              onClick={() => onNavigate(it.id)}
-              aria-current={page === it.id ? "page" : undefined}
-            >
-              <it.icon /> {it.label}
-            </button>
-          ))}
-          <button type="button" className="nav-item" onClick={logout} disabled={loggingOut}>
-            <Icon.Lock /> {loggingOut ? "Logging out…" : "Log out"}
-          </button>
-        </nav>
+        {NAV_GROUPS.filter((g) => (!g.adminOnly || user.is_admin) && (!g.writersOnly || user.role !== "viewer")).map((group) => (
+          <div key={group.id} className="side-group">
+            <p className="side-group-label">{group.label}</p>
+            <nav className="nav" aria-label={group.label}>
+              {group.items.map((it) => (
+                <button
+                  key={it.id}
+                  type="button"
+                  className={"nav-item" + (page === it.id ? " is-active" : "")}
+                  onClick={() => onNavigate(it.id)}
+                  aria-current={page === it.id ? "page" : undefined}
+                >
+                  <it.icon /> {it.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+        ))}
       </div>
 
-      <div className="sidebar-footer">
-        <span className="signed-in-email" title={user.email}>{user.email}</span>
-        <span>Data is fake · Student IDs hashed</span>
+      <div className="sidebar-user">
+        <div className="sidebar-user-head">
+          <div className="sidebar-user-avatar" aria-hidden>{initial}</div>
+          <div className="sidebar-user-text">
+            <span className="sidebar-user-email" title={user.email}>{user.email}</span>
+            <RoleBadge isAdmin={user.is_admin} role={user.role} />
+          </div>
+        </div>
+        <button type="button" className="sidebar-logout" onClick={logout} disabled={loggingOut}>
+          <Icon.Lock /> {loggingOut ? "Logging out…" : "Log out"}
+        </button>
       </div>
     </aside>
   );

@@ -25,8 +25,13 @@ services:
       - path: .env
         required: false                # skip quietly if you haven't made one yet
     environment:
-      DATABASE_URL: postgresql://app:${POSTGRES_PASSWORD:-app}@db:5432/bnid   # "db" = the service above
+      # If DATABASE_URL is set in .env (shared team DB), use it; otherwise fall
+      # back to the local `db` container above. Keeps each teammate on the same
+      # schema without pointing at Neon by default.
+      DATABASE_URL: ${DATABASE_URL:-postgresql://app:${POSTGRES_PASSWORD:-app}@db:5432/bnid}
       CORS_ORIGINS: http://localhost:5173
+      # Seed's demo-account step reads this; empty string means "skip demo accounts".
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
     volumes:
       - ./backend:/code                # live-reload: edit a file on your laptop, server restarts
     ports:

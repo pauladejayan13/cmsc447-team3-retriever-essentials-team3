@@ -1,0 +1,40 @@
+# docker-compose.e2e.yml — override that forces the e2e stack onto a
+# throwaway LOCAL Postgres (bnid_e2e) with a fixed test password. Values here
+# take precedence over the main compose and over anything in .env, so an e2e
+# run can NEVER touch the shared Neon database.
+services:
+
+  db:
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: bnid_e2e
+    volumes:
+      - dbdata_e2e:/var/lib/postgresql/data   # separate from the main volume
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d bnid_e2e"]
+      interval: 2s
+      retries: 10
+
+  backend:
+    # No env_file: the backend reads only the values set below so a stale
+    # DATABASE_URL in .env can't leak into an e2e run.
+    env_file: []
+    # 2 uvicorn workers — matches the concurrent-user NFR shape. --reload
+    # is incompatible with --workers; drop it for the e2e stack only.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql://app:app@db:5432/bnid_e2e
+      POSTGRES_PASSWORD: app
+      # Test-only password; the Playwright specs reference the same literal.
+      # Not a real secret — this account only exists on a throwaway DB.
+      DEMO_PASSWORD: e2e-demo-password-xyz
+      STUDENT_ID_HASH_SALT: e2e-salt-only
+      CORS_ORIGINS: http://localhost:5173
+
+  frontend:
+    env_file: []
+
+volumes:
+  dbdata_e2e:

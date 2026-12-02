@@ -27,7 +27,7 @@ def setup_module(_):
     with SessionLocal() as db:
         user = db.scalar(select(User).where(User.email == "metrics@example.test"))
         if not user:
-            db.add(User(email="metrics@example.test", password_hash=hasher.hash("metrics-test-password")))
+            db.add(User(email="metrics@example.test", password_hash=hasher.hash("metrics-test-password"), is_admin=True))
             db.commit()
     response = client.post("/auth/login", json={"email": "metrics@example.test", "password": "metrics-test-password"}, headers={"X-BNID-Request": "1"})
     assert response.status_code == 200
@@ -46,7 +46,12 @@ def test_departments_listed():
 
 def test_summary_has_three_kpis():
     body = client.get("/metrics/summary").json()
-    assert set(body) == {"interactions", "total_quantity", "students_served"}
+    assert set(body) == {"interactions", "total_quantity", "students_served", "provenance"}
+    assert isinstance(body["provenance"], dict)
+    assert "interactions" in body["provenance"]
+    assert "students_served" in body["provenance"]
+    assert "food_distributed" in body["provenance"]
+    assert "attendance" in body["provenance"]
     assert body["interactions"] > 0
 
 
@@ -58,9 +63,59 @@ def test_department_filter_reduces_counts():
 
 
 def test_small_cell_suppression():
-    """A date range with almost no data must show '<5', never the real small number (BR-2)."""
-    body = client.get("/metrics/summary?start=2025-12-27&end=2025-12-27").json()  # a Saturday → no rows
+    body = client.get(
+        "/metrics/summary?start=2025-12-27&end=2025-12-27"
+    ).json()
+
     assert body["students_served"] == "<5"
+    assert body["provenance"]["students_served"] == []
+
+
+def test_provenance_has_valid_structure():
+    response = client.get("/metrics/summary")
+    assert response.status_code == 200
+
+    provenance = response.json()["provenance"]
+
+    for metric in provenance.values():
+        assert isinstance(metric, list)
+
+        for source in metric:
+            assert set(source) == {"department", "latest_upload"}
+            assert isinstance(source["department"], str)
+            assert (
+                source["latest_upload"] is None
+                or isinstance(source["latest_upload"], str)
+            )
+
+
+def test_provenance_respects_department_filter():
+    dept = client.get("/departments").json()[0]
+
+    response = client.get(
+        f"/metrics/summary?department_id={dept['id']}"
+    )
+    assert response.status_code == 200
+
+    sources = response.json()["provenance"]["interactions"]
+
+    assert len(sources) == 1
+    assert sources[0]["department"] == dept["name"]
+
+
+def test_provenance_respects_date_filter():
+    response = client.get(
+        "/metrics/summary?start=2099-01-01&end=2099-01-01"
+    )
+    assert response.status_code == 200
+
+    body = response.json()
+
+    assert body["interactions"] == 0
+    assert body["students_served"] == "<5"
+
+    for sources in body["provenance"].values():
+        assert sources == []
 
 
 def test_trend_is_sorted_by_month():
@@ -307,3 +362,95 @@ def test_office_program_department_filter():
 def test_office_program_requires_auth():
     with TestClient(app) as anon:
         assert anon.get("/metrics/by-office-program").status_code == 401
+
+
+def test_provenance_latest_upload():
+    from datetime import date, datetime
+    from sqlalchemy import select
+    from app.auth import User
+    from app.database import SessionLocal
+    from app.models import Program, Interaction, Upload
+    from app.main import metric_provenance
+
+    with SessionLocal() as db:
+        program = db.scalar(select(Program))
+        user = db.scalar(select(User))
+
+        for day, status in [(1, "accepted"), (2, "accepted"), (3, "rejected")]:
+            upload = Upload(
+                department_id=program.department_id,
+                uploader_id=user.id,
+                file_name=f"provenance-test-{day}.csv",
+                row_count=1,
+                status=status,
+                fingerprint=f"provenance-test-{day}",
+                created_at=datetime(2098, 1, day),
+            )
+            db.add(upload)
+            db.flush()
+
+            db.add(Interaction(
+                department_id=program.department_id,
+                program_id=program.id,
+                occurred_on=date(2098, 1, 1),
+                quantity=1,
+                upload_id=upload.id,
+                source="upload",
+            ))
+
+        db.flush()
+
+        sources = metric_provenance(
+            db,
+            [Interaction.occurred_on == date(2098, 1, 1)],
+        )
+
+        assert len(sources) == 1
+        assert sources[0]["latest_upload"] == "2098-01-02T00:00:00"
+
+        db.rollback()
+
+
+
+def test_provenance_department_privacy():
+    from datetime import date
+    from sqlalchemy import select
+    from app.database import SessionLocal
+    from app.models import Program, Interaction, hash_student_id
+    from app.main import metric_provenance
+
+    with SessionLocal() as db:
+        first = db.scalar(select(Program))
+
+        second = db.scalar(
+            select(Program).where(
+                Program.department_id != first.department_id
+            )
+        )
+
+        for program, count in [(first, 6), (second, 3)]:
+            for i in range(count):
+                db.add(Interaction(
+                    department_id=program.department_id,
+                    program_id=program.id,
+                    occurred_on=date(2098, 2, 1),
+                    quantity=1,
+                    student_hash=hash_student_id(
+                        f"TEST-{program.id}-{i}"
+                    ),
+                    source="manual",
+                ))
+
+        db.flush()
+
+        conds = [
+            Interaction.occurred_on == date(2098, 2, 1)
+        ]
+
+        assert len(metric_provenance(db, conds)) == 2
+
+        assert metric_provenance(
+            db, conds, protect_students=True
+        ) == []
+
+        db.rollback()

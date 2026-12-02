@@ -1,15 +1,55 @@
 # Basic Needs Impact Dashboard
 
-CMSC 447 · Fall 2026 · Team 1 · for UMBC Retriever Essentials / Dean of Students
+CMSC 447 · Fall 2026 · Team 3 · for UMBC Retriever Essentials / Dean of Students
 
 Backend: **Python / FastAPI + SQLAlchemy** · Database: **PostgreSQL** (SQLite fallback for laptops) · Frontend: **React + TypeScript (Vite) + Recharts**
 
 One command starts everything, the database is filled with fake data, and the
-dashboard shows three screens: **Overview** (department-aware KPIs, trend,
-comparison, programs table), **Uploads** (drop a CSV, map columns, preview,
-validate) and **Populations** (per-group snapshot). Login is intentionally not
-built yet — see `SECURITY.md`. Every file is commented so you can follow what
-each line does.
+dashboard shows five screens: **Overview** (department-aware KPIs, trend,
+comparison, programs table), **Record** (type in a single visit), **Uploads**
+(drop a CSV, map columns, preview, validate, optional Google Sheets sync for
+admins), **Stories** (coordinators draft, admins approve) and **Populations**
+(per-group snapshot). Login is live — see `SCRUM-28-SETUP.md`. Every file is
+commented so you can follow what each line does.
+
+## Same setup for everyone
+
+The team shares one hosted **Neon** PostgreSQL database. Ask the Scrum Master
+for the connection string (never posted in a public channel) and paste it
+into your local `.env` as `DATABASE_URL=…`. Also paste the shared
+`DEMO_PASSWORD` (same source). Both values are kept out of git.
+
+- With `DATABASE_URL` set, `docker compose up` points the backend at Neon.
+  Nobody runs their own schema — you join whatever's already there.
+- With `DATABASE_URL` empty, the backend falls back to the local docker
+  `db` container (PostgreSQL). Handy for offline / solo work.
+- **Never run the seed on the shared DB unless the team agrees.** `python -m
+  app.seed` refuses by default when `DATABASE_URL` points at a non-local
+  host; you have to pass `--yes-wipe-shared` and the script warns you it
+  erases everyone's data.
+- When seeded in dev, two shared accounts are available: `admin@bnid.test`
+  (admin) and `contributor@bnid.test`. Their password is `DEMO_PASSWORD`
+  from your `.env`.
+- To make yourself admin without touching anyone else's account:
+  `docker compose exec backend python -m app.create_user --admin`
+  (you'll be prompted for the email you already signed in with).
+
+### Local fallback: `scripts/reset-dev.sh` / `.ps1`
+
+Wipe the local docker DB and reseed with fake data in one shot. The script
+refuses to run if `DATABASE_URL` is set to a remote host, so there's no way
+to wipe Neon with it.
+
+```bash
+./scripts/reset-dev.sh           # macOS/Linux/WSL
+pwsh scripts/reset-dev.ps1       # Windows PowerShell
+```
+
+Sprint 3 adds: single-entry interactions (SCRUM-32), student stories with
+admin approval (SCRUM-42/43), reusable column-mapping profiles (SCRUM-255),
+opt-in uploader reminder emails (SCRUM-252, off by default), opt-in Google
+Sheets sync (SCRUM-59, off by default), and a Recharts tutorial in
+`docs/charting.md` (SCRUM-22).
 
 ## Option A — run with Docker (recommended)
 
@@ -75,8 +115,28 @@ cd backend && pytest
 cd frontend && npm run build
 ```
 
-The same tests plus security scans (`pip-audit`, `bandit`, `npm audit`) run
-automatically on every push via GitHub Actions (`.github/workflows/ci.yml`).
+Security scans are run by hand for now: `pip-audit -r backend/requirements.txt`,
+`bandit -r backend/app`, and `cd frontend && npm audit`. (A CI workflow is on
+the backlog; there isn't a `.github/workflows/` directory yet.)
+
+## End-to-end tests
+
+Playwright drives the app through Chromium against a **throwaway local
+docker stack** — it never touches the shared Neon database. The e2e stack
+runs on a separate Postgres database (`bnid_e2e`), with its own volume
+and a test-only `DEMO_PASSWORD`, and tears the whole thing down with
+`down -v` when the run finishes.
+
+```bash
+./scripts/e2e.sh                 # macOS / Linux / WSL
+pwsh scripts/e2e.ps1             # Windows
+```
+
+Both scripts refuse to run if `DATABASE_URL` in `.env` points at a
+non-local host, so an e2e run can't ever reach Neon.
+
+If you need to add a test, drop a `*.spec.ts` under `frontend/e2e/` and
+run `cd frontend && npm run test:e2e` once the stack is already up.
 
 ## Where things are
 
@@ -129,12 +189,36 @@ built into the code and checked by tests, not left to good intentions.
   needed, and CI fails if a `.env` is ever committed.
 - **Dependencies stay patched.** `pip-audit`, `bandit` and `npm audit` run on every
   push; a known CVE fails the build.
-- **Not built yet (tracked in JIRA):** department roles (SCRUM-236), upload
-  validation on the server (SCRUM-33), audit log, HTTPS. Until login exists every
-  route is public — it only ever serves aggregate numbers, but it is not ready for
-  real use.
+- **Roles & department scoping (SCRUM-30/236):** every write route goes through
+  one central `require_role(...)` dependency. `admin` (Dean's office) can touch
+  anything; `contributor` can only upload / record / draft / map for the
+  departments listed in their `user_departments` row; `viewer` (leadership)
+  sees read-only aggregates only. 401 with no session, 403 with the wrong role.
+- **Accounts & audit (SCRUM-29/243/46):** admin-only `/admin/users` page
+  creates accounts, changes role or departments, deactivates / reactivates,
+  and issues temp passwords. Every mutation writes an `AuditLog` row; the
+  admin-only audit log page paginates and filters it in plain English, with
+  no raw student IDs.
+- **Not built yet (tracked in JIRA):** UMBC SSO, password recovery, HTTPS.
 
 Never commit `.env` or any real export from a department.
+
+## Roles (SCRUM-30 / SCRUM-236 / SCRUM-29 / SCRUM-243 / SCRUM-46)
+
+Three roles, one central dependency (`auth.require_role`). The seed creates
+one of each on a fresh dev DB:
+
+| Role | Can read | Can write | Can administer |
+|---|---|---|---|
+| **admin**        | everything | everything in every department                | users, roles, uploads, stories, mapping, audit log |
+| **contributor**  | aggregates | uploads / record / story drafts / mapping — *only* in departments they're assigned to via `user_departments` | — |
+| **viewer**       | aggregates | — | — |
+
+Self-signup is off in production and on in development (set
+`ALLOW_SELF_SIGNUP=false` to disable even in dev). Self-signups land as
+`contributor` with zero department assignments until an admin hands them one.
+The Admin sidebar group is hidden entirely for non-admins and the matching
+`/admin/*` routes return 403.
 
 ## SCRUM-28 login
 
