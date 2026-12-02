@@ -18,14 +18,14 @@ type Page = "overview" | "department" | "record" | "uploads" | "stories" | "popu
 // story moderation, Admin is user management. Matches how Michael thinks
 // about the dashboard in conversation, not in the order a page was built.
 type NavItem = { id: Page; label: string; icon: () => JSX.Element };
-type NavGroup = { id: string; label: string; adminOnly?: boolean; items: NavItem[] };
+type NavGroup = { id: string; label: string; adminOnly?: boolean; writersOnly?: boolean; items: NavItem[] };
 const NAV_GROUPS: NavGroup[] = [
   { id: "insights", label: "Insights", items: [
     { id: "overview",    label: "Overview",    icon: Icon.Grid },
     { id: "department",  label: "My department", icon: Icon.Users },
     { id: "populations", label: "Populations", icon: Icon.Users },
   ]},
-  { id: "data", label: "Data", items: [
+  { id: "data", label: "Data", writersOnly: true, items: [
     { id: "record",  label: "Record a visit", icon: Icon.Pulse },
     { id: "uploads", label: "Uploads",        icon: Icon.Upload },
   ]},
@@ -141,7 +141,7 @@ function Sidebar({ page, onNavigate, user, logout, loggingOut }: { page: Page; o
       </div>
 
       <div>
-        {NAV_GROUPS.filter((g) => !g.adminOnly || user.is_admin).map((group) => (
+        {NAV_GROUPS.filter((g) => (!g.adminOnly || user.is_admin) && (!g.writersOnly || user.role !== "viewer")).map((group) => (
           <div key={group.id} className="side-group">
             <p className="side-group-label">{group.label}</p>
             <nav className="nav" aria-label={group.label}>
@@ -166,7 +166,7 @@ function Sidebar({ page, onNavigate, user, logout, loggingOut }: { page: Page; o
           <div className="sidebar-user-avatar" aria-hidden>{initial}</div>
           <div className="sidebar-user-text">
             <span className="sidebar-user-email" title={user.email}>{user.email}</span>
-            <RoleBadge isAdmin={user.is_admin} />
+            <RoleBadge isAdmin={user.is_admin} role={user.role} />
           </div>
         </div>
         <button type="button" className="sidebar-logout" onClick={logout} disabled={loggingOut}>

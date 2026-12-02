@@ -77,3 +77,37 @@ test.describe("roles — admin flow writes the audit log", () => {
     await logout(page);
   });
 });
+
+test.describe("roles — viewer sidebar + badge", () => {
+  // Hotfix: viewer accounts should show a "Viewer" badge and should not see
+  // the Data group (Record a visit + Uploads). Create the viewer via the
+  // admin Accounts page so no new seed data is required.
+  test("viewer sees the VIEWER badge and no Uploads / Record a visit links", async ({ page }) => {
+    const suffix = `${Date.now().toString(36)}`;
+    const viewerEmail = `e2e-viewer-${suffix}@bnid.test`;
+
+    await login(page, ADMIN_EMAIL);
+    await page.getByRole("button", { name: "Accounts", exact: true }).click();
+    await page.getByLabel("Email").fill(viewerEmail);
+    await page.getByLabel(/Temporary password/i).fill(DEMO_PASSWORD);
+    // #new-role is the create-form select; getByLabel("Role") is ambiguous
+    // because Accounts also renders a "Role for <email>" select per user row.
+    await page.locator("#new-role").selectOption("viewer");
+    await page.getByRole("button", { name: /create account/i }).click();
+    await expect(page.getByText(/account created/i)).toBeVisible();
+    await logout(page);
+
+    await login(page, viewerEmail);
+    // Viewer badge in the sidebar user block (case-insensitive — the class
+    // adds no transform here, but we match leniently).
+    await expect(page.locator(".role-badge")).toHaveText(/viewer/i);
+    // Data nav group (Record a visit + Uploads) must be hidden entirely for
+    // viewers; both Admin-only items stay hidden too.
+    await expect(page.getByRole("button", { name: "Record a visit", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Uploads", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Accounts", exact: true })).toHaveCount(0);
+    // Read-only pages remain available.
+    await expect(page.getByRole("button", { name: "Overview", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Populations", exact: true })).toBeVisible();
+  });
+});

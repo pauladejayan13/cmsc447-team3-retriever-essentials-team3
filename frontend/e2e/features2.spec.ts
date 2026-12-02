@@ -58,8 +58,9 @@ test.describe("SCRUM-256 demographic dropdown on record form", () => {
     await page.getByRole("button", { name: "Record a visit", exact: true }).click();
     const pop = page.getByLabel(/Population \(optional\)/i);
     await expect(pop).toBeVisible();
+    // Wait for the server-delivered tag list before reading options (async fetch).
+    await expect(pop.locator("option", { hasText: /Veteran students/i })).toHaveCount(1);
     const opts = await pop.locator("option").allTextContents();
     expect(opts).toContain("— none —");
-    expect(opts.some((o) => /Veteran/i.test(o))).toBe(true);
   });
 });

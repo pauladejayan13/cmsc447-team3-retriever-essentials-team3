@@ -224,10 +224,10 @@ export function StatusPill({ value }: { value: string }) {
 /*  RoleBadge — the sidebar user block                                         */
 /* -------------------------------------------------------------------------- */
 
-export function RoleBadge({ isAdmin }: { isAdmin: boolean }) {
-  return isAdmin
-    ? <span className="role-badge role-admin">Admin</span>
-    : <span className="role-badge role-contributor">Contributor</span>;
+export function RoleBadge({ isAdmin, role }: { isAdmin: boolean; role?: string }) {
+  if (isAdmin || role === "admin") return <span className="role-badge role-admin">Admin</span>;
+  if (role === "viewer") return <span className="role-badge role-contributor">Viewer</span>;
+  return <span className="role-badge role-contributor">Contributor</span>;
 }
 
 /* -------------------------------------------------------------------------- */
